@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vecdb"
+version = "0.1.0"
+description = "Python client for the Distributed Vector Database Engine"
+requires-python = ">=3.9"
+dependencies = []
+
+[project.optional-dependencies]
+grpc = ["grpcio>=1.60", "grpcio-tools>=1.60", "protobuf>=4.25"]

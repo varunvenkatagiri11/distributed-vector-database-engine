@@ -1,0 +1,39 @@
+services:
+  coordinator:
+    build: { context: ., dockerfile: docker/Dockerfile }
+    command: ["vecdb-coordinator"]
+    environment:
+      VECDB_COORDINATOR_PORT: "50050"
+    ports: ["50050:50050"]
+
+  node1:
+    build: { context: ., dockerfile: docker/Dockerfile }
+    command: ["vecdb-node"]
+    environment:
+      VECDB_NODE_PORT: "50051"
+      VECDB_COORDINATOR_ADDR: "coordinator:50050"
+    depends_on: [coordinator]
+    volumes: ["node1-data:/data"]
+
+  node2:
+    build: { context: ., dockerfile: docker/Dockerfile }
+    command: ["vecdb-node"]
+    environment:
+      VECDB_NODE_PORT: "50051"
+      VECDB_COORDINATOR_ADDR: "coordinator:50050"
+    depends_on: [coordinator]
+    volumes: ["node2-data:/data"]
+
+  prometheus:
+    image: prom/prometheus:latest
+    volumes: ["./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+    ports: ["9090:9090"]
+
+  grafana:
+    image: grafana/grafana:latest
+    ports: ["3000:3000"]
+    depends_on: [prometheus]
+
+volumes:
+  node1-data:
+  node2-data:

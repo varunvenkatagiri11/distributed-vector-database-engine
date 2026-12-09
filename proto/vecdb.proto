@@ -1,0 +1,39 @@
+syntax = "proto3";
+
+package vecdb;
+
+message Vector {
+  uint64 id = 1;
+  repeated float values = 2;
+}
+
+message InsertRequest  { string collection = 1; repeated Vector vectors = 2; }
+message InsertResponse { uint64 inserted = 1; }
+
+message DeleteRequest  { string collection = 1; repeated uint64 ids = 2; }
+message DeleteResponse { uint64 deleted = 1; }
+
+message SearchRequest {
+  string collection = 1;
+  repeated float query = 2;
+  uint32 k = 3;
+  uint32 ef_search = 4;
+}
+message SearchHit      { uint64 id = 1; float distance = 2; }
+message SearchResponse { repeated SearchHit hits = 1; }
+
+service VectorService {
+  rpc Insert(InsertRequest) returns (InsertResponse);
+  rpc Delete(DeleteRequest) returns (DeleteResponse);
+  rpc Search(SearchRequest) returns (SearchResponse);
+}
+
+message RegisterNodeRequest  { string node_id = 1; string address = 2; }
+message RegisterNodeResponse { repeated uint32 assigned_shards = 1; }
+message HeartbeatRequest     { string node_id = 1; uint64 vector_count = 2; }
+message HeartbeatResponse    {}
+
+service CoordinatorService {
+  rpc RegisterNode(RegisterNodeRequest) returns (RegisterNodeResponse);
+  rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+}
