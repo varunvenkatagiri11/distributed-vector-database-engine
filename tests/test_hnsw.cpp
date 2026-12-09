@@ -40,3 +40,9 @@ TEST_F(HnswIndexTest, DimensionMismatchThrows) {
     EXPECT_THROW(index.insert(4, {1.f, 2.f, 3.f}), std::invalid_argument);
     EXPECT_THROW(index.search({1.f}, 1), std::invalid_argument);
 }
+
+TEST(HnswIndexCosine, RejectsZeroVector) {
+    HnswIndex index({.dim = 2, .metric = Metric::Cosine});
+    EXPECT_THROW(index.insert(1, {0.f, 0.f}), std::invalid_argument);
+    EXPECT_NO_THROW(index.insert(2, {1.f, 0.f}));
+}
