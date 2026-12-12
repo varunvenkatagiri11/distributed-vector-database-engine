@@ -9,7 +9,7 @@ namespace vecdb {
 
 namespace {
 
-void check_dimensions(const Vector& a, const Vector& b) {
+void check_dimensions(VectorView a, VectorView b) {
     if (a.empty() || b.empty()) {
         throw std::invalid_argument("distance: vectors must not be empty");
     }
@@ -22,7 +22,7 @@ void check_dimensions(const Vector& a, const Vector& b) {
 
 // Sums are accumulated in double: adding many floats loses precision as the
 // running total grows, and the result is only narrowed to float at the end.
-double dot(const Vector& a, const Vector& b) {
+double dot(VectorView a, VectorView b) {
     double sum = 0.0;
     for (std::size_t i = 0; i < a.size(); ++i) {
         sum += static_cast<double>(a[i]) * b[i];
@@ -32,7 +32,7 @@ double dot(const Vector& a, const Vector& b) {
 
 }  // namespace
 
-float l2_squared(const Vector& a, const Vector& b) {
+float l2_squared(VectorView a, VectorView b) {
     check_dimensions(a, b);
     double sum = 0.0;
     for (std::size_t i = 0; i < a.size(); ++i) {
@@ -42,17 +42,17 @@ float l2_squared(const Vector& a, const Vector& b) {
     return static_cast<float>(sum);
 }
 
-float inner_product(const Vector& a, const Vector& b) {
+float inner_product(VectorView a, VectorView b) {
     check_dimensions(a, b);
     return static_cast<float>(dot(a, b));
 }
 
-float norm(const Vector& v) {
+float norm(VectorView v) {
     if (v.empty()) throw std::invalid_argument("norm: vector must not be empty");
     return static_cast<float>(std::sqrt(dot(v, v)));
 }
 
-float cosine_distance(const Vector& a, const Vector& b) {
+float cosine_distance(VectorView a, VectorView b) {
     check_dimensions(a, b);
     const double norm_a = std::sqrt(dot(a, a));
     const double norm_b = std::sqrt(dot(b, b));
@@ -65,7 +65,7 @@ float cosine_distance(const Vector& a, const Vector& b) {
     return static_cast<float>(1.0 - similarity);
 }
 
-float distance(Metric metric, const Vector& a, const Vector& b) {
+float distance(Metric metric, VectorView a, VectorView b) {
     switch (metric) {
         case Metric::L2: return l2_squared(a, b);
         case Metric::InnerProduct: return -inner_product(a, b);

@@ -31,6 +31,20 @@ ctest --test-dir build --output-on-failure
 ./build/bench_search
 ```
 
+## Benchmarks
+
+Exact-search baseline (max heap vs full sort, 1K to 1M vectors at dim 128),
+with every result verified independently in NumPy:
+
+```bash
+cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release
+cmake --build build-release --target bench_exact
+python benchmarks/run_exact_baseline.py
+```
+
+Results are written to `benchmarks/results/exact_baseline.md` (latest run:
+[exact_baseline.md](benchmarks/results/exact_baseline.md)).
+
 ## Run a local cluster
 
 ```bash

@@ -46,7 +46,7 @@ TEST(L2Squared, DimensionMismatchThrows) {
 }
 
 TEST(L2Squared, EmptyVectorThrows) {
-    EXPECT_THROW(l2_squared({}, {}), std::invalid_argument);
+    EXPECT_THROW(l2_squared(Vector{}, Vector{}), std::invalid_argument);
     EXPECT_THROW(l2_squared({}, {1.f}), std::invalid_argument);
 }
 
@@ -101,7 +101,7 @@ TEST(CosineDistance, DimensionMismatchThrows) {
 }
 
 TEST(CosineDistance, EmptyVectorThrows) {
-    EXPECT_THROW(cosine_distance({}, {}), std::invalid_argument);
+    EXPECT_THROW(cosine_distance(Vector{}, Vector{}), std::invalid_argument);
 }
 
 // ---------- Inner product, norm, metric dispatch ----------
@@ -116,7 +116,7 @@ TEST(InnerProduct, DimensionMismatchThrows) {
 
 TEST(Norm, KnownValue) { EXPECT_FLOAT_EQ(norm({3.f, 4.f}), 5.f); }
 
-TEST(Norm, EmptyThrows) { EXPECT_THROW(norm({}), std::invalid_argument); }
+TEST(Norm, EmptyThrows) { EXPECT_THROW(norm(Vector{}), std::invalid_argument); }
 
 TEST(Distance, DispatchesByMetric) {
     const Vector a{1.f, 0.f}, b{0.f, 1.f};

@@ -1,0 +1,201 @@
+{
+  "meta": {
+    "machine": "Apple M3",
+    "platform": "Darwin 24.6.0",
+    "build": "Release (-O3)",
+    "dim": 128,
+    "k": 10,
+    "seed": 20261212,
+    "numpy": "1.26.4"
+  },
+  "runs": [
+    {
+      "n": 1000,
+      "dim": 128,
+      "k": 10,
+      "queries": 1000,
+      "warmup": 10,
+      "build_seconds": 0.0002,
+      "index_bytes": 577280,
+      "raw_vector_bytes": 512000,
+      "peak_rss_bytes": 11517952,
+      "heap_vs_fullsort_mismatched_queries": 0,
+      "impls": {
+        "max_heap": {
+          "p50_us": 63.79,
+          "p95_us": 66.88,
+          "p99_us": 69.92,
+          "mean_us": 64.16,
+          "min_us": 62.21,
+          "max_us": 73.17,
+          "qps": 15585.92,
+          "query_alloc_bytes": 320
+        },
+        "full_sort": {
+          "p50_us": 91.38,
+          "p95_us": 96.0,
+          "p99_us": 98.54,
+          "mean_us": 91.89,
+          "min_us": 86.62,
+          "max_us": 101.33,
+          "qps": 10883.01,
+          "query_alloc_bytes": 16384
+        }
+      },
+      "verification": {
+        "verified_queries": 1000,
+        "heap": {
+          "exact_order_match_rate": 1.0,
+          "recall_at_10": 1.0,
+          "max_relative_distance_error": 0.0
+        },
+        "fullsort": {
+          "exact_order_match_rate": 1.0,
+          "recall_at_10": 1.0,
+          "max_relative_distance_error": 0.0
+        }
+      }
+    },
+    {
+      "n": 10000,
+      "dim": 128,
+      "k": 10,
+      "queries": 1000,
+      "warmup": 10,
+      "build_seconds": 0.0033,
+      "index_bytes": 8970752,
+      "raw_vector_bytes": 5120000,
+      "peak_rss_bytes": 30752768,
+      "heap_vs_fullsort_mismatched_queries": 0,
+      "impls": {
+        "max_heap": {
+          "p50_us": 604.5,
+          "p95_us": 714.58,
+          "p99_us": 1252.79,
+          "mean_us": 633.61,
+          "min_us": 561.38,
+          "max_us": 4057.25,
+          "qps": 1578.26,
+          "query_alloc_bytes": 320
+        },
+        "full_sort": {
+          "p50_us": 1031.92,
+          "p95_us": 1186.71,
+          "p99_us": 1725.67,
+          "mean_us": 1064.36,
+          "min_us": 949.71,
+          "max_us": 4483.17,
+          "qps": 939.54,
+          "query_alloc_bytes": 163840
+        }
+      },
+      "verification": {
+        "verified_queries": 1000,
+        "heap": {
+          "exact_order_match_rate": 1.0,
+          "recall_at_10": 1.0,
+          "max_relative_distance_error": 0.0
+        },
+        "fullsort": {
+          "exact_order_match_rate": 1.0,
+          "recall_at_10": 1.0,
+          "max_relative_distance_error": 0.0
+        }
+      }
+    },
+    {
+      "n": 100000,
+      "dim": 128,
+      "k": 10,
+      "queries": 500,
+      "warmup": 10,
+      "build_seconds": 0.0284,
+      "index_bytes": 72209408,
+      "raw_vector_bytes": 51200000,
+      "peak_rss_bytes": 190005248,
+      "heap_vs_fullsort_mismatched_queries": 0,
+      "impls": {
+        "max_heap": {
+          "p50_us": 6012.67,
+          "p95_us": 6155.25,
+          "p99_us": 7266.25,
+          "mean_us": 6208.1,
+          "min_us": 5829.5,
+          "max_us": 46882.62,
+          "qps": 161.08,
+          "query_alloc_bytes": 320
+        },
+        "full_sort": {
+          "p50_us": 11535.33,
+          "p95_us": 11753.54,
+          "p99_us": 14508.08,
+          "mean_us": 11777.19,
+          "min_us": 11163.88,
+          "max_us": 60513.17,
+          "qps": 84.91,
+          "query_alloc_bytes": 1605632
+        }
+      },
+      "verification": {
+        "verified_queries": 500,
+        "heap": {
+          "exact_order_match_rate": 1.0,
+          "recall_at_10": 1.0,
+          "max_relative_distance_error": 0.0
+        },
+        "fullsort": {
+          "exact_order_match_rate": 1.0,
+          "recall_at_10": 1.0,
+          "max_relative_distance_error": 0.0
+        }
+      }
+    },
+    {
+      "n": 1000000,
+      "dim": 128,
+      "k": 10,
+      "queries": 200,
+      "warmup": 10,
+      "build_seconds": 0.2695,
+      "index_bytes": 594036736,
+      "raw_vector_bytes": 512000000,
+      "peak_rss_bytes": 1052639232,
+      "heap_vs_fullsort_mismatched_queries": 0,
+      "impls": {
+        "max_heap": {
+          "p50_us": 60161.25,
+          "p95_us": 70079.58,
+          "p99_us": 81596.79,
+          "mean_us": 61638.09,
+          "min_us": 59825.92,
+          "max_us": 120972.25,
+          "qps": 16.22,
+          "query_alloc_bytes": 320
+        },
+        "full_sort": {
+          "p50_us": 126686.46,
+          "p95_us": 143035.08,
+          "p99_us": 171984.17,
+          "mean_us": 129290.19,
+          "min_us": 124401.79,
+          "max_us": 209591.17,
+          "qps": 7.73,
+          "query_alloc_bytes": 16007168
+        }
+      },
+      "verification": {
+        "verified_queries": 100,
+        "heap": {
+          "exact_order_match_rate": 1.0,
+          "recall_at_10": 1.0,
+          "max_relative_distance_error": 0.0
+        },
+        "fullsort": {
+          "exact_order_match_rate": 1.0,
+          "recall_at_10": 1.0,
+          "max_relative_distance_error": 0.0
+        }
+      }
+    }
+  ]
+}
