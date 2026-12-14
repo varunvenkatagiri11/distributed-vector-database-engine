@@ -1,3 +1,10 @@
+# Prometheus configuration: which services to collect metrics from.
+# PURPOSE: every 15 s Prometheus fetches /metrics from the coordinator and each
+# storage node on port 9100 (planned metrics: request rates, search latency
+# percentiles, vectors per shard). Grafana reads from Prometheus for dashboards.
+# Hostnames are docker-compose service names. The metrics endpoints are a
+# roadmap item, so these targets show as "down" until then.
+
 global:
   scrape_interval: 15s
 

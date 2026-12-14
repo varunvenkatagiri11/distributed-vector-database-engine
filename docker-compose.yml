@@ -1,3 +1,24 @@
+# =============================================================================
+# docker-compose.yml: a complete local cluster with one command
+# =============================================================================
+# PURPOSE
+#   Runs the distributed system on one machine for development and demos:
+#     coordinator   routes requests and merges results (port 50050)
+#     node1, node2  storage nodes, each with its own persistent /data volume
+#                   for write-ahead logs
+#     prometheus    collects metrics from the services (http://localhost:9090)
+#     grafana       dashboards on top of Prometheus (http://localhost:3000)
+#   All services share a private network and reach each other by service
+#   name (e.g. "coordinator:50050").
+#
+# USAGE
+#   docker compose up --build      start everything
+#   docker compose down            stop (add -v to also delete node data)
+#
+# STATUS
+#   The node and coordinator binaries are still placeholders that exit
+#   immediately; the wiring is ready for when the servers exist.
+
 services:
   coordinator:
     build: { context: ., dockerfile: docker/Dockerfile }

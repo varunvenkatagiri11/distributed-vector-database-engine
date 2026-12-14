@@ -1,3 +1,7 @@
+# Files NOT sent to Docker when building the image: local build output and
+# Git history are large and useless inside the container (it builds from
+# scratch), and leaving them out keeps image builds fast.
+
 build/
 .git/
 **/__pycache__/

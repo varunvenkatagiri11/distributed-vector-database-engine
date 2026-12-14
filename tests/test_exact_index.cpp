@@ -1,3 +1,15 @@
+// =============================================================================
+// test_exact_index.cpp: unit tests for ExactIndex storage and insert()
+// =============================================================================
+//
+// PURPOSE
+//   Checks that ExactIndex stores vectors correctly before any searching is
+//   involved: size() growth, copies of the caller's data, contiguous rows,
+//   arbitrary 64-bit IDs (0 and UINT64_MAX), thousands of inserts across
+//   buffer resizes, and that rejected inserts (wrong dimension, duplicate ID,
+//   NaN or infinity) throw AND leave the index exactly as it was.
+//   Search behavior is tested in test_exact_search.cpp.
+
 #include <gtest/gtest.h>
 
 #include <cstdint>

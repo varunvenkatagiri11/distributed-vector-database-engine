@@ -1,38 +1,80 @@
+// =============================================================================
+// vecdb.proto: the network API of the distributed vector database
+// =============================================================================
+//
+// PURPOSE
+//   Defines, in a language-neutral way, every message the cluster's processes
+//   exchange over gRPC. Code generators turn this file into C++ (for the node
+//   and coordinator) and Python (for the client in python/vecdb), so all
+//   sides agree on the wire format.
+//
+// TWO SERVICES
+//   VectorService       the data API: insert, delete, search. Served by the
+//                       coordinator to clients, and by each node to the
+//                       coordinator (for the shards it owns).
+//   CoordinatorService  the control API: storage nodes register themselves
+//                       and send periodic heartbeats so the coordinator knows
+//                       which nodes are alive and how full they are.
+//
+// COMPATIBILITY RULE
+//   Field numbers (= 1, = 2, ...) identify fields on the wire. Never reuse or
+//   renumber them once data or clients exist; add new fields with new numbers.
+//
+// STATUS
+//   Defined but not yet compiled into the build (gRPC is a roadmap item).
+
 syntax = "proto3";
 
 package vecdb;
 
+// ---- Data API ----------------------------------------------------------------
+
+// One vector and the caller's ID for it (matches vecdb::VectorId / Vector).
 message Vector {
   uint64 id = 1;
   repeated float values = 2;
 }
 
+// Adds vectors to a collection (a named index). Batched: one request can
+// carry many vectors. Returns how many were inserted.
 message InsertRequest  { string collection = 1; repeated Vector vectors = 2; }
 message InsertResponse { uint64 inserted = 1; }
 
+// Removes vectors by ID. Returns how many existed and were deleted.
 message DeleteRequest  { string collection = 1; repeated uint64 ids = 2; }
 message DeleteResponse { uint64 deleted = 1; }
 
+// Finds the k nearest neighbors of `query`.
 message SearchRequest {
   string collection = 1;
-  repeated float query = 2;
-  uint32 k = 3;
-  uint32 ef_search = 4;
+  repeated float query = 2;  // must have the collection's dimension
+  uint32 k = 3;              // number of results wanted
+  uint32 ef_search = 4;      // HNSW beam width: higher = better recall, slower; 0 = server default
 }
+// One result (matches vecdb::SearchResult). Hits are ordered closest first.
 message SearchHit      { uint64 id = 1; float distance = 2; }
 message SearchResponse { repeated SearchHit hits = 1; }
 
+// Data API, served by the coordinator (to clients) and by nodes (to the coordinator).
 service VectorService {
   rpc Insert(InsertRequest) returns (InsertResponse);
   rpc Delete(DeleteRequest) returns (DeleteResponse);
   rpc Search(SearchRequest) returns (SearchResponse);
 }
 
+// ---- Control API -------------------------------------------------------------
+
+// A node announces itself (unique ID + reachable host:port) on startup; the
+// coordinator replies with the shard numbers the node should serve.
 message RegisterNodeRequest  { string node_id = 1; string address = 2; }
 message RegisterNodeResponse { repeated uint32 assigned_shards = 1; }
+// Sent periodically by each node. A node that stops sending heartbeats is
+// considered dead and its shards are reassigned. vector_count lets the
+// coordinator balance load.
 message HeartbeatRequest     { string node_id = 1; uint64 vector_count = 2; }
 message HeartbeatResponse    {}
 
+// Control API, served by the coordinator to storage nodes.
 service CoordinatorService {
   rpc RegisterNode(RegisterNodeRequest) returns (RegisterNodeResponse);
   rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);

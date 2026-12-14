@@ -1,3 +1,9 @@
+# Packaging metadata for the `vecdb` Python client (python/vecdb).
+# PURPOSE: makes the client installable with pip:
+#   pip install -e python            # client only, no dependencies
+#   pip install -e "python[grpc]"    # plus gRPC/protobuf, needed once the client talks to a server
+# Keep `version` in step with vecdb/__init__.py.
+
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"

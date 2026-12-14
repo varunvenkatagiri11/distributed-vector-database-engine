@@ -1,3 +1,8 @@
+# Files Git should never track: build output, editor/OS clutter, Python
+# caches, local write-ahead logs and generated benchmark data. Everything
+# here can be regenerated from the sources.
+
+# CMake build directories (build/, build-asan/, build-release/, IDE builds)
 build/
 build-*/
 cmake-build-*/

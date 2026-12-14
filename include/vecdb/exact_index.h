@@ -1,41 +1,41 @@
+// =============================================================================
+// exact_index.h: exact (brute-force) k-nearest-neighbor index
+// =============================================================================
+//
+// PURPOSE
+//   The simplest correct vector index: compare the query with every stored
+//   vector and return the k closest. It is too slow for large datasets
+//   (O(n * dim) per query) but it is ALWAYS right, which makes it:
+//     * the ground truth that HNSW's approximate results are checked against
+//       (recall measurements in tests and the demo);
+//     * the performance baseline HNSW is benchmarked against.
+//
+// HOW IT FITS
+//   Storage and validation come from VectorStore; distances from distance.h.
+//   This class only adds the search: a scan plus a bounded max-heap that
+//   keeps the k best candidates.
+
 #pragma once
 
 #include <cstddef>
 #include <cstdint>
 #include <span>
-#include <unordered_map>
 #include <vector>
 
 #include "vecdb/types.h"
+#include "vecdb/vector_store.h"
 
 namespace vecdb {
 
 // ExactIndex stores vectors and answers exact (brute-force) k-nearest-neighbor
-// queries.
-// It is the correctness baseline the approximate HNSW index will be measured
-// against, so it favors simplicity and predictable memory layout.
+// queries. It is the correctness baseline the approximate HNSW index is
+// measured against, so it favors simplicity and predictable behavior.
 //
-// Memory layout
-// -------------
-// All vectors live back to back in ONE contiguous std::vector<float>:
-//
-//   data_: [ v0[0] v0[1] ... v0[d-1] | v1[0] ... v1[d-1] | v2[0] ... ]
-//            row 0                     row 1               row 2
-//
-// Vector i ("row i") starts at data_[i * dim_]. Compared with storing a
-// std::vector<float> per vector, this:
-//   * makes a full scan read memory sequentially, which the CPU cache and
-//     hardware prefetcher handle far better than chasing scattered pointers;
-//   * avoids one heap allocation (plus bookkeeping overhead) per vector;
-//   * makes it trivial to hand the whole block to SIMD code or write it to disk.
-//
-// IDs
-// ---
-// Callers identify vectors by a 64-bit VectorId of their choosing, which need
-// not be dense or ordered. Two structures translate between IDs and rows:
-//   * ids_[row]          -> the VectorId stored in that row (row -> ID)
-//   * id_to_row_[id]     -> the row holding that ID         (ID -> row, O(1) avg)
-// Invariant: ids_.size() == id_to_row_.size() == data_.size() / dim_.
+// Storage
+// -------
+// Vectors, IDs and validation live in a VectorStore (see vector_store.h):
+// one contiguous float buffer plus an ID <-> row mapping. HNSWIndex uses the
+// same VectorStore, so both indexes accept exactly the same inputs.
 //
 // Search
 // ------
@@ -100,38 +100,24 @@ public:
     std::vector<SearchResult> search_full_sort(const Vector& query, std::size_t k) const;
 
     // Number of vectors stored.
-    std::size_t size() const noexcept { return ids_.size(); }
+    std::size_t size() const noexcept { return store_.size(); }
 
     // Dimension every stored vector has.
-    std::size_t dim() const noexcept { return dim_; }
+    std::size_t dim() const noexcept { return store_.dim(); }
 
     // Distance function used by search().
-    Metric metric() const noexcept { return metric_; }
+    Metric metric() const noexcept { return store_.metric(); }
 
     // True if a vector with this ID is stored.
-    bool contains(VectorId id) const { return id_to_row_.contains(id); }
+    bool contains(VectorId id) const { return store_.contains(id); }
 
     // Read-only view of the stored vector for `id`, pointing directly into the
     // contiguous buffer (no copy). Throws std::out_of_range if `id` is unknown.
     // The view is invalidated by the next insert(), which may reallocate.
-    std::span<const float> get(VectorId id) const;
+    std::span<const float> get(VectorId id) const { return store_.get(id); }
 
 private:
-    // Throws std::invalid_argument unless `v` is usable with this index:
-    // correct dimension, all values finite, and non-zero under Cosine.
-    // `what` names the caller in the error message ("insert" / "search").
-    void validate(const Vector& v, const char* what) const;
-
-    // Read-only view of row `row`; caller guarantees row < size().
-    std::span<const float> row_view(std::size_t row) const noexcept {
-        return {data_.data() + row * dim_, dim_};
-    }
-
-    std::size_t dim_;                                 // components per vector, fixed
-    Metric metric_;                                   // how search() measures distance
-    std::vector<float> data_;                         // size() * dim_ floats, row-major
-    std::vector<VectorId> ids_;                       // row -> ID
-    std::unordered_map<VectorId, std::size_t> id_to_row_;  // ID -> row
+    VectorStore store_;  // vectors, IDs, validation and distances
 };
 
 }  // namespace vecdb

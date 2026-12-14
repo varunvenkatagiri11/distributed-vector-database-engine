@@ -1,3 +1,18 @@
+// =============================================================================
+// test_distance.cpp: unit tests for the distance functions (distance.h)
+// =============================================================================
+//
+// PURPOSE
+//   Every search result depends on these formulas being right, so they are
+//   checked against values worked out by hand (3-4-5 triangle, perpendicular
+//   and opposite vectors, 45 degrees) and against the mathematical properties
+//   a distance must have: zero for identical vectors, symmetry, and (for
+//   cosine) ignoring vector length.
+//
+// ALSO COVERED
+//   Input validation: empty vectors, mismatched dimensions and, for cosine,
+//   zero vectors (which have no direction) all throw std::invalid_argument.
+
 #include <gtest/gtest.h>
 
 #include <cmath>

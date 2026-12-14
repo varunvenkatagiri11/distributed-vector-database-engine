@@ -28,7 +28,7 @@ HNSW indexes sharded across storage nodes and orchestrated by a coordinator.
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
-./build/bench_search
+./build/inspect_hnsw_graph   # builds and prints a small HNSW graph
 ```
 
 ## Benchmarks
@@ -66,3 +66,24 @@ pip install -e python
 - [ ] WAL replay + snapshots
 - [ ] Sharding, replication, and fan-out search
 - [ ] Prometheus metrics endpoint
+
+HNSW tuning: how `M`, `ef_construction` and `ef_search` trade recall
+against latency, build time and memory (recall measured against exact search):
+
+```bash
+cmake --build build-release --target bench_hnsw_params
+./build-release/bench_hnsw_params
+```
+
+Latest run: [hnsw_params.md](benchmarks/results/hnsw_params.md).
+
+HNSW against exact search, hnswlib and FAISS (10K–100K vectors, recall@10
+checked against an independent NumPy ground truth, single thread):
+
+```bash
+cmake --build build-release --target bench_hnsw
+python3 -m venv .venv && .venv/bin/pip install numpy hnswlib faiss-cpu
+.venv/bin/python benchmarks/run_hnsw_benchmark.py
+```
+
+Latest run: [hnsw_benchmark.md](benchmarks/results/hnsw_benchmark.md).

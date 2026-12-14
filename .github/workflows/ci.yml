@@ -1,3 +1,15 @@
+# =============================================================================
+# CI: runs automatically on every push to main and on every pull request
+# =============================================================================
+# PURPOSE
+#   Catches breakage before it lands, on machines other than the developer's:
+#     build-and-test  Release build + full GoogleTest suite on Linux and macOS
+#                     (two compilers: GCC-based Ubuntu and Apple Clang)
+#     sanitizers      the same suite under AddressSanitizer + UBSan, which
+#                     turns silent memory bugs into test failures
+#     python          checks the Python client installs and imports
+#   Results appear in the repository's Actions tab.
+
 name: CI
 
 on:

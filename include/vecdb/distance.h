@@ -1,3 +1,28 @@
+// =============================================================================
+// distance.h: vector distance functions
+// =============================================================================
+//
+// PURPOSE
+//   The math at the bottom of every search: how far apart two vectors are.
+//   A vector search engine spends most of its CPU time in these functions,
+//   so they are small, allocation-free, and work directly on views into
+//   stored data.
+//
+// HOW IT FITS
+//   VectorStore::distance() calls distance(metric, a, b); ExactIndex and
+//   HNSWIndex only ever measure through VectorStore, so the same formulas
+//   (and the same numeric behavior) are used everywhere.
+//
+// NUMERIC NOTES
+//   * Sums use 16 parallel float lanes (so the compiler can use SIMD), each
+//     flushed into a double total every 16 terms. That keeps long (e.g.
+//     1,536-dimension) sums within ~1e-7 of an all-double sum while running
+//     6-10x faster. See blocked_sum() in distance.cpp.
+//   * Cosine similarity is clamped to [-1, 1] so rounding can never produce a
+//     slightly negative distance.
+//   * These functions check dimensions but NOT finiteness; callers validate
+//     inputs once (VectorStore::validate) instead of on every distance call.
+
 #pragma once
 
 #include "vecdb/types.h"
