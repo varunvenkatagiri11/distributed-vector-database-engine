@@ -70,6 +70,7 @@ add_library(vecdb_core
   src/core/exact_index.cpp
   src/hnsw/hnsw_index.cpp
   src/storage/vector_store.cpp
+  src/storage/serialization.cpp
   src/storage/wal.cpp
   src/concurrency/thread_pool.cpp
 )
@@ -109,6 +110,7 @@ if(VECDB_BUILD_TESTS)
     tests/test_hnsw_hierarchy.cpp
     tests/test_hnsw_correctness.cpp
     tests/test_hnsw_params.cpp
+    tests/test_serialization.cpp
     tests/test_vector_store.cpp
   )
   target_link_libraries(vecdb_tests PRIVATE vecdb_core GTest::gtest_main)

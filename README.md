@@ -13,7 +13,7 @@ see [DESIGN_CHOICES.md](DESIGN_CHOICES.md).
 | `include/vecdb/` | Public headers |
 | `src/core/` | Distance metrics, shared types |
 | `src/hnsw/` | HNSW index (currently brute-force placeholder) |
-| `src/storage/` | Write-ahead log, snapshots |
+| `src/storage/` | Vector storage, binary record format, write-ahead log |
 | `src/concurrency/` | Thread pool, locking primitives |
 | `src/node/` | Storage/query node binary |
 | `src/coordinator/` | Coordinator binary (routing, shard map, top-k merge) |
@@ -48,28 +48,6 @@ python benchmarks/run_exact_baseline.py
 Results are written to `benchmarks/results/exact_baseline.md` (latest run:
 [exact_baseline.md](benchmarks/results/exact_baseline.md)).
 
-## Run a local cluster
-
-```bash
-docker compose up --build
-```
-
-Starts a coordinator, two nodes, Prometheus (`:9090`) and Grafana (`:3000`).
-
-## Python client
-
-```bash
-pip install -e python
-```
-
-## Roadmap
-
-- [ ] Real HNSW graph (layers, neighbor selection heuristic)
-- [ ] gRPC servers for node and coordinator
-- [ ] WAL replay + snapshots
-- [ ] Sharding, replication, and fan-out search
-- [ ] Prometheus metrics endpoint
-
 HNSW tuning: how `M`, `ef_construction` and `ef_search` trade recall
 against latency, build time and memory (recall measured against exact search):
 
@@ -90,3 +68,28 @@ python3 -m venv .venv && .venv/bin/pip install numpy hnswlib faiss-cpu
 ```
 
 Latest run: [hnsw_benchmark.md](benchmarks/results/hnsw_benchmark.md).
+
+## Run a local cluster
+
+```bash
+docker compose up --build
+```
+
+Starts a coordinator, two nodes, Prometheus (`:9090`) and Grafana (`:3000`).
+
+## Python client
+
+```bash
+pip install -e python
+```
+
+## Roadmap
+
+- [x] Exact k-NN search (max-heap top-k), verified against NumPy
+- [x] HNSW graph (layers, neighbor selection heuristic, tuning parameters)
+- [x] Benchmarks against hnswlib and FAISS
+- [x] Versioned binary record format; write-ahead log on top of it
+- [ ] WAL replay into an index + snapshots
+- [ ] gRPC servers for node and coordinator
+- [ ] Sharding, replication, and fan-out search
+- [ ] Prometheus metrics endpoint

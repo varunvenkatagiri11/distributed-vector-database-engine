@@ -16,7 +16,8 @@ A distributed vector database: it stores high-dimensional vectors (for example, 
 | Vector storage | done | `src/storage/vector_store.cpp` |
 | Exact (brute-force) search | done | `src/core/exact_index.cpp` |
 | HNSW approximate search | done | `src/hnsw/hnsw_index.cpp` |
-| Write-ahead log | writes only, no replay yet | `src/storage/wal.cpp` |
+| Binary record format (serialization) | done | `src/storage/serialization.cpp` |
+| Write-ahead log | appends and reads records; not yet replayed into an index | `src/storage/wal.cpp` |
 | Thread pool | done, not wired in yet | `src/concurrency/thread_pool.cpp` |
 | Storage node / coordinator servers | placeholders | `src/node/`, `src/coordinator/` |
 | Network API | defined, not compiled yet | `proto/vecdb.proto` |
@@ -48,6 +49,21 @@ query ──► validate ──► greedy descent: top layer → layer 1 (one be
                    ──► beam search on layer 0, ef_search wide:
                          candidate min-heap (closest unexplored next) + result max-heap (worst kept on top)
                    ──► rank by (distance, ID), return the best k
+```
+
+### Durability (write-ahead log)
+
+```
+insert/delete ──► encode_record(): header (magic, version, type, flags, length)
+                                   + payload (little-endian ID, dim, float bits)
+                                   + CRC-32
+              ──► append to the log file (binary mode)
+              ──► (planned) apply to the in-memory index
+
+restart ──► read_records(): decode record after record
+                ├─ valid record       → collect it (to be replayed into the index)
+                ├─ record cut short   → "torn tail": stop, keep everything before it
+                └─ anything else bad  → "corrupt": stop, report where and why
 ```
 
 ### Planned distributed flow
@@ -144,11 +160,25 @@ Writes go to the node that owns the vector's shard, which appends to its write-a
 | Single thread, same parameters for hnswlib and FAISS | each library's defaults | A like-for-like comparison. |
 | Two datasets: "embedding-like" (low intrinsic dimension) and pure Gaussian | one dataset | Real embeddings are structured; Gaussian data is the worst case. Both are reported. |
 
+### Binary serialization
+
+| Choice | Over | Why |
+|---|---|---|
+| Encode each number byte by byte, **little-endian**, with shifts | writing structs or numbers straight from memory (`write(&x, sizeof x)`) | Memory layout depends on the CPU's byte order and on compiler padding; shifts give identical bytes on every machine. Little-endian because x86 and ARM, almost every machine in use, are little-endian. |
+| Floats stored as their exact 32-bit IEEE pattern (`std::bit_cast`) | text (`"0.1"`) | Bit-exact round-trips (including -0.0, infinities, NaN payloads), 4 bytes per value, no parsing. |
+| Self-describing records: magic, version, type, flags, length, CRC-32 | a bare sequence of values (the first WAL version) | The magic number spots data that isn't ours. The version lets the format evolve without misreading old files, and flags leave room for options. The length lets a reader tell a record cut short by a crash from a damaged one. The checksum catches damaged bytes. |
+| Version on **every record** | one file-level header | The log is appended to forever; per-record versions let one file hold records from before and after an upgrade, and the same records can be sent over the network unchanged. |
+| CRC-32 (IEEE), table-driven | no checksum; a cryptographic hash | Catches every single-bit error and almost all others at about one table lookup per byte. Standard, so it can be checked with Python's `zlib.crc32`. Corruption detection, not tamper-proofing, is the goal. |
+| "Torn tail" reported separately from corruption | treating any bad record as fatal | A crash during an append normally leaves the last record short. Everything before it is valid and should be recovered, not thrown away. |
+| Maximum payload of 64 MiB, checked before allocating | trusting the stored length | A corrupt length field must not make the reader allocate gigabytes or read past the buffer. |
+| Validate the whole batch before opening the file | writing record by record | One bad record in a batch writes nothing, instead of leaving half a batch on disk. |
+| Serialization stores bits; it does not check that values are finite | validating in the format layer | Validation is the index's job (VectorStore), applied when records are replayed; the format layer must reproduce exactly what it was given. |
+
 ### Durability, concurrency, network (planned parts)
 
 | Choice | Over | Why |
 |---|---|---|
-| Append-only binary write-ahead log with fixed op codes | writing the index to disk on every change | Appending is fast; replaying the log rebuilds the index after a crash. |
+| Append-only write-ahead log of serialized records | writing the whole index to disk on every change | Appending is fast; replaying the log rebuilds the index after a crash. |
 | Fixed thread pool | a thread per request | Creating threads is slow and oversubscribes the CPU. |
 | gRPC + protobuf | REST/JSON | Binary, typed, generated clients for C++ and Python from one file. |
 | Coordinator fans out searches and merges per-shard top-k | routing a query to one node | Each shard only knows its own vectors; the global top-k is the best of the local top-ks. |
@@ -215,12 +245,18 @@ Each entry: what went wrong, how we found it, the cause, and the fix.
 - **Side finding:** with the new seeds, small M (6–8) in 24 dimensions occasionally strands ~2 nodes (about 1 build in 4 at M = 6, upper layers; 1 in 60 at M = 8). M = 12 never did in 60 builds. Documented as a known HNSW limitation (shared by hnswlib); tests require full reachability at M ≥ 12 and at most 1% unreachable below.
 - **CI improvements:** `fail-fast: false` so every OS reports its own result; tests run 4 at a time (the sanitizer job took 21 minutes running one at a time).
 
+### 10. The first write-ahead log format depended on the machine and could not detect damage
+- **Symptom:** none yet (nothing read the log); a design flaw found before it could bite.
+- **Found by:** review while designing the versioned record format.
+- **Cause:** the log wrote each number's raw in-memory bytes (host byte order), with no magic number, version, length check or checksum. A log written on a big-endian machine would be misread elsewhere, a record cut short by a crash looked like the start of another one, and flipped bits went unnoticed.
+- **Fix:** the log now writes versioned, checksummed, little-endian records (`serialization.h`). Tests check that every possible truncation point is reported as a torn tail with all earlier records intact, and that every single-bit flip is detected.
+
 ---
 
 ## 5. Known limitations and next steps
 
 - Inner product: reachability not guaranteed (bug 5).
 - Small M (≤ 8) in high dimensions: rare unreachable nodes (bug 9 side finding). Use M ≥ 12.
-- No deletes in HNSW yet; the write-ahead log has no replay yet.
+- No deletes in HNSW yet. The write-ahead log can be read back but is not yet replayed into an index, and it is not fsync'ed (a power failure can lose the last records).
 - FAISS still builds ~1.5–2× faster and searches somewhat faster at equal recall; it uses hand-tuned SIMD kernels.
 - Next: concurrency (thread-safe inserts and searches), persistence (WAL replay, snapshots), the gRPC servers, sharding.

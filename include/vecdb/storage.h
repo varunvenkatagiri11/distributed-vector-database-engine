@@ -9,16 +9,17 @@
 //   in-memory index. After a restart, replaying the log from the beginning
 //   rebuilds the exact same index.
 //
+// FORMAT
+//   The log is a sequence of version-1 records as defined in
+//   serialization.h: little-endian, each with a magic number, version,
+//   length and CRC-32 checksum. So a reader can tell a record cut short by a
+//   crash (the last one, normally) from real corruption.
+//
 // HOW IT FITS (planned)
 //   A storage node will call append_insert() / append_delete() for each
-//   request, then apply the change to its index. Recovery (replay), fsync
-//   policy, checkpoints/snapshots and log truncation are later roadmap items;
-//   today this class only writes records.
-//
-// ON-DISK FORMAT (little-endian, records back to back, no file header)
-//   Insert record:  [op: u8 = 1][id: u64][dim: u32][dim x f32 values]
-//   Delete record:  [op: u8 = 2][id: u64]
-//   The op byte tells a reader how long the rest of the record is.
+//   request, then apply the change to its index; on startup it will call
+//   read_all() and replay the records. Applying them to an index, fsync
+//   policy, checkpoints/snapshots and log truncation are later roadmap items.
 //
 // THREAD SAFETY
 //   Not thread-safe: concurrent appends could interleave their bytes.
@@ -27,6 +28,7 @@
 
 #include <string>
 
+#include "vecdb/serialization.h"
 #include "vecdb/types.h"
 
 namespace vecdb {
@@ -39,12 +41,20 @@ public:
     explicit WriteAheadLog(std::string path);
 
     // Appends an insert record for (id, v).
-    // Throws std::runtime_error if the file cannot be opened.
+    // Throws std::invalid_argument for an empty vector, std::runtime_error
+    // if the file cannot be opened or written.
     void append_insert(VectorId id, const Vector& v);
 
     // Appends a delete record for `id`.
-    // Throws std::runtime_error if the file cannot be opened.
+    // Throws std::runtime_error if the file cannot be opened or written.
     void append_delete(VectorId id);
+
+    // Reads every record in the log, in the order they were appended. A
+    // torn last record (crash during an append) is reported in
+    // ReadResult::truncated_tail, corruption in ReadResult::error; every
+    // complete record before either is returned. A log that doesn't exist
+    // yet reads as empty.
+    ReadResult read_all() const;
 
     // Location of the log file.
     const std::string& path() const { return path_; }
