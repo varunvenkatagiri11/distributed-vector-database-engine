@@ -75,7 +75,8 @@ vecdb::HNSWParams params;
 params.dim = 128;
 vecdb::DurableHNSWIndex db(params, "data/vectors.wal");  // replays the log if it exists
 db.insert(42, embedding);           // returns only once the insert is on disk
-auto hits = db.search(query, 10);   // safe to call from many threads
+auto hits = db.search(query, 10);   // safe to call from many threads; inserts
+                                    // still get their turn under heavy search load
 ```
 
 With a snapshot path, the collection can also be saved as a snapshot: its

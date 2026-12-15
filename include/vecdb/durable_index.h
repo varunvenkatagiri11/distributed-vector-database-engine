@@ -126,10 +126,11 @@
 
 #include <cstddef>
 #include <mutex>
-#include <shared_mutex>
+#include <shared_mutex>  // std::shared_lock
 #include <string>
 #include <vector>
 
+#include "vecdb/shared_mutex.h"  // WriterPreferringSharedMutex
 #include "vecdb/hnsw_index.h"
 #include "vecdb/snapshot.h"
 #include "vecdb/storage.h"
@@ -238,7 +239,9 @@ private:
     ReplayReport report_;
     DurableOptions options_;
     bool failed_ = false;
-    mutable std::shared_mutex mutex_;  // exclusive: insert; shared: search/inspection/snapshot
+    // Exclusive: insert; shared: search/inspection/snapshot. Writer-preferring
+    // on every platform, so a steady search load can't starve inserts (bug 17).
+    mutable WriterPreferringSharedMutex mutex_;
     mutable std::mutex snapshot_mutex_;  // one checkpoint at a time; also guards checkpoint_stats_
     CheckpointStats checkpoint_stats_;
 };

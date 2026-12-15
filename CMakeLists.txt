@@ -137,6 +137,7 @@ if(VECDB_BUILD_TESTS)
     tests/test_snapshot.cpp
     tests/test_checkpoint.cpp
     tests/test_crash_recovery.cpp
+    tests/test_shared_mutex.cpp
     tests/test_vector_store.cpp
   )
   target_link_libraries(vecdb_tests PRIVATE vecdb_core GTest::gtest_main)
