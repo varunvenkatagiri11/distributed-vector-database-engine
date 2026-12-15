@@ -22,6 +22,7 @@
 #   VECDB_BUILD_TESTS       build the test suite (default ON)
 #   VECDB_BUILD_BENCHMARKS  build benchmarks     (default ON)
 #   VECDB_SANITIZE          ASan + UBSan build   (default OFF, see below)
+#   VECDB_TSAN              ThreadSanitizer build (default OFF, see below)
 
 cmake_minimum_required(VERSION 3.20)
 project(distributed_vector_db VERSION 0.1.0 LANGUAGES CXX)
@@ -61,6 +62,21 @@ if(VECDB_SANITIZE)
   )
   add_compile_options(${VECDB_SANITIZER_FLAGS} -g)
   add_link_options(${VECDB_SANITIZER_FLAGS})
+endif()
+
+# -DVECDB_TSAN=ON instead instruments everything with ThreadSanitizer, which
+# finds DATA RACES: two threads touching the same memory without
+# synchronization, at least one of them writing. ASan cannot see these (bug 13
+# in DESIGN_CHOICES.md slipped past it). TSan can't be combined with ASan, so
+# it needs its own build dir:
+#   cmake -S . -B build-tsan -DCMAKE_BUILD_TYPE=Debug -DVECDB_TSAN=ON
+option(VECDB_TSAN "Build with ThreadSanitizer" OFF)
+if(VECDB_TSAN)
+  if(VECDB_SANITIZE)
+    message(FATAL_ERROR "VECDB_TSAN and VECDB_SANITIZE cannot be combined; use separate build dirs")
+  endif()
+  add_compile_options(-fsanitize=thread -fno-omit-frame-pointer -g)
+  add_link_options(-fsanitize=thread)
 endif()
 
 # ---- Engine library ------------------------------------------------------------

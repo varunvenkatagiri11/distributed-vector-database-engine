@@ -209,7 +209,7 @@ Writes go to the node that owns the vector's shard, which appends to its write-a
 | `flock` exclusive lock on the log file | trusting callers | Two writers appending to one log would interleave records. The OS releases the lock if the process dies. |
 | Replay duplicates: first insert of an id wins | last wins; refuse to start | Matches what the live index did (a second insert of an id was rejected), and skipping before inserting keeps the random levels in step, so the rebuilt graph is identical. |
 | Refuse to start on a record that can't be applied | skip it | Skipping would drop an acknowledged insert. A wrong dimension usually means the wrong parameters were passed. |
-| Exclusive lock for inserts, shared lock for searches (`std::shared_mutex`) | one mutex for everything; lock-free | Inserts must reach the log in the order they are applied (replay depends on it); searches can run in parallel with each other. |
+| Exclusive lock for inserts, shared lock for searches (`std::shared_mutex`) | one mutex for everything; lock-free | Inserts must reach the log in the order they are applied (replay depends on it); searches can run in parallel with each other, which is safe because each borrows its own scratch space (bug 13). |
 | Rebuild the graph on replay | storing the graph in the log | Keeps the log small and simple. The cost is restart time (as long as the original build); snapshots will fix that. |
 
 What syncing costs (this Mac, [wal_benchmark.md](benchmarks/results/wal_benchmark.md)): a write into the OS cache is about 10 µs, `fsync` about 55 µs, `F_FULLFSYNC` about 2.7 ms. An HNSW insert is about 0.3 ms, so `Full` makes durable inserts about 9× slower (333/s), while `None`/`Fsync` add 10–20%. Batching 100 records per sync gives about 30,000 durable records/s.
@@ -300,6 +300,13 @@ Each entry: what went wrong, how we found it, the cause, and the fix.
 - **Symptom:** a background Docker run of the whole suite under GCC's AddressSanitizer printed nothing for 23 hours.
 - **Cause:** not determined; GCC sanitizer Debug builds are many times slower, and the run had no per-test time limit, so one slow or stuck test could block it forever.
 - **Fix:** killed it and reran with `ctest --timeout`, so a hang now fails with the test's name instead of stalling.
+
+### 13. Concurrent searches crashed on Linux CI (data race)
+- **Symptom:** after pushing the durable-index work, CI's Ubuntu job failed with a segmentation fault in `DurableConcurrency.ParallelInsertsAndSearchesThenReplayMatches`. The same test passed on macOS, locally and under AddressSanitizer.
+- **Found by:** CI. ThreadSanitizer then pinpointed it: 7 data race reports in the committed code, 0 after the fix.
+- **Cause:** `HNSWIndex::search` kept its "visited" scratch array in one member shared by all searches. `DurableHNSWIndex` let searches run in parallel under a shared lock, so two searches wrote each other's tags, and one could resize the array while another was reading it: the crash. The header even said concurrent searches were unsafe; the shared lock was added without checking it.
+- **Fix:** a pool of visited arrays (`VisitedPool`, the same idea as hnswlib's `VisitedListPool`): each search borrows one for its duration, so no two searches share scratch space, and arrays are reused instead of allocated per search. Concurrent searches on one `HNSWIndex` are now documented as safe.
+- **Prevention:** a new test runs 8 threads of searches on one index and checks every result against a lone search. A `-DVECDB_TSAN=ON` build option and a ThreadSanitizer CI job now run the multithreaded tests, since AddressSanitizer cannot see races.
 
 ---
 

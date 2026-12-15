@@ -328,6 +328,31 @@ bool HNSWIndex::VisitedSet::test_and_set(NodeId node) {
     return false;
 }
 
+HNSWIndex::VisitedPool::Lease HNSWIndex::VisitedPool::acquire() const {
+    std::unique_ptr<VisitedSet> set;
+    {
+        std::lock_guard lock(mutex_);
+        if (!free_.empty()) {
+            set = std::move(free_.back());
+            free_.pop_back();
+        }
+    }
+    // None free: another search holds every set. Allocate outside the lock.
+    if (!set) set = std::make_unique<VisitedSet>();
+    return Lease(*this, std::move(set));
+}
+
+void HNSWIndex::VisitedPool::release(std::unique_ptr<VisitedSet> set) const noexcept {
+    // Called from ~Lease, so it must not throw. If keeping the set fails
+    // (out of memory growing free_), just let it be freed: the pool only
+    // exists to avoid reallocations, it is never needed for correctness.
+    try {
+        std::lock_guard lock(mutex_);
+        free_.push_back(std::move(set));
+    } catch (...) {
+    }
+}
+
 // =============================================================================
 // Single-layer search
 // =============================================================================
@@ -337,8 +362,10 @@ GreedyResult HNSWIndex::greedy_search(const Vector& query, NodeId entry, int lay
     require_on_layer(entry, layer, "HNSWIndex::greedy_search");
     const VectorView q(query);
 
-    visited_.start(nodes_.size());
-    visited_.test_and_set(entry);
+    // Borrow a private visited set for this search (see VisitedPool).
+    const auto visited = visited_pool_.acquire();
+    visited->start(nodes_.size());
+    visited->test_and_set(entry);
 
     GreedyResult result{entry, store_.distance(q, entry), {entry}, {}};
     result.stats.visited = 1;
@@ -350,7 +377,7 @@ GreedyResult HNSWIndex::greedy_search(const Vector& query, NodeId entry, int lay
         NodeId best = result.node;
         float best_distance = result.distance;
         for (NodeId neighbor : nodes_[result.node].links[static_cast<std::size_t>(layer)]) {
-            if (visited_.test_and_set(neighbor)) continue;  // distance already known
+            if (visited->test_and_set(neighbor)) continue;  // distance already known
             ++result.stats.visited;
             ++result.stats.distance_computations;
             const float d = store_.distance(q, neighbor);
@@ -398,7 +425,9 @@ std::vector<Candidate> HNSWIndex::search_layer_unchecked(VectorView query,
     //  cost depends on ef and the graph's local structure, not on its size.
     SearchStats local;
     SearchStats& st = stats ? *stats : local;
-    visited_.start(nodes_.size());
+    // Borrow a private visited set for this search (see VisitedPool).
+    const auto visited = visited_pool_.acquire();
+    visited->start(nodes_.size());
 
     // Two heaps, holding Candidates {node, distance to query}:
     //
@@ -420,7 +449,7 @@ std::vector<Candidate> HNSWIndex::search_layer_unchecked(VectorView query,
     // Seed both heaps with the entry points (e.g. where the greedy descent
     // through the upper layers landed).
     for (NodeId ep : entry_points) {
-        if (visited_.test_and_set(ep)) continue;  // duplicate entry point
+        if (visited->test_and_set(ep)) continue;  // duplicate entry point
         const Candidate c{ep, store_.distance(query, ep)};
         ++st.visited;
         ++st.distance_computations;
@@ -444,7 +473,7 @@ std::vector<Candidate> HNSWIndex::search_layer_unchecked(VectorView query,
 
         // Expand: measure every unvisited neighbor on this layer.
         for (NodeId neighbor : nodes_[current.node].links[static_cast<std::size_t>(layer)]) {
-            if (visited_.test_and_set(neighbor)) continue;  // each node measured once
+            if (visited->test_and_set(neighbor)) continue;  // each node measured once
             ++st.visited;
             ++st.distance_computations;
             const Candidate c{neighbor, store_.distance(query, neighbor)};

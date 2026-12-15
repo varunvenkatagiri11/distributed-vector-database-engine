@@ -42,6 +42,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "vecdb/distance.h"
@@ -584,4 +585,50 @@ TEST(HNSWCorrectnessVsExact, EveryStoredVectorFindsItself) {
         EXPECT_EQ(top[0].id, id);
         EXPECT_EQ(top[0].distance, 0.f);
     }
+}
+
+// =============================================================================
+// Concurrent searches
+// =============================================================================
+
+// Many threads searching ONE index at once must each get exactly the answer
+// a lone search gets. Before VisitedPool, searches shared one scratch "visited"
+// array: concurrent searches corrupted each other's results and could crash
+// (bug 13 in DESIGN_CHOICES.md). CI runs this under ThreadSanitizer too.
+TEST(HnswConcurrentSearch, ParallelSearchesMatchSerialResults) {
+    HNSWIndex index(params(16, Metric::L2, 12));
+    const auto data = gaussian(3000, 16, 31);
+    for (VectorId id = 0; id < data.size(); ++id) index.insert(id, data[id]);
+    const auto queries = gaussian(64, 16, 32);
+
+    std::vector<std::vector<SearchResult>> expected;
+    for (const auto& q : queries) expected.push_back(index.search(q, 10, 40));
+
+    constexpr int kThreads = 8;
+    std::vector<int> mismatches(kThreads, 0);
+    std::vector<std::thread> threads;
+    for (int t = 0; t < kThreads; ++t) {
+        threads.emplace_back([&, t] {
+            for (int round = 0; round < 5; ++round) {
+                // Each thread walks the queries in a different order, so
+                // different searches overlap in time.
+                for (std::size_t i = 0; i < queries.size(); ++i) {
+                    const std::size_t qi = (i * 7 + static_cast<std::size_t>(t) * 13) % queries.size();
+                    const auto got = index.search(queries[qi], 10, 40);
+                    if (got.size() != expected[qi].size()) {
+                        ++mismatches[t];
+                        continue;
+                    }
+                    for (std::size_t j = 0; j < got.size(); ++j) {
+                        if (got[j].id != expected[qi][j].id || got[j].distance != expected[qi][j].distance) {
+                            ++mismatches[t];
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+    }
+    for (auto& th : threads) th.join();
+    for (int t = 0; t < kThreads; ++t) EXPECT_EQ(mismatches[t], 0) << "thread " << t;
 }

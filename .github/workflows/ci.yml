@@ -50,7 +50,24 @@ jobs:
         run: cmake --build build-asan --parallel
       - name: Test
         # --parallel: ~220 tests one at a time took 21 minutes under ASan.
-        run: ctest --test-dir build-asan --output-on-failure --parallel 4
+        run: ctest --test-dir build-asan --output-on-failure --parallel 4 --timeout 1500
+
+  thread-sanitizer:
+    # Multithreaded tests under ThreadSanitizer, which finds data races
+    # (unsynchronized access from two threads). ASan cannot: a race between
+    # concurrent HNSW searches passed ASan and crashed only on CI (bug 13).
+    runs-on: ubuntu-latest
+    env:
+      TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build-tsan -DCMAKE_BUILD_TYPE=Debug -DVECDB_TSAN=ON
+      - name: Build
+        run: cmake --build build-tsan --target vecdb_tests --parallel
+      - name: Test
+        # Every test whose name marks it as multithreaded.
+        run: ctest --test-dir build-tsan --output-on-failure --parallel 4 --timeout 1500 -R "Concurren|Thread|Parallel"
 
   python:
     runs-on: ubuntu-latest

@@ -26,6 +26,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <random>
 #include <span>
@@ -89,7 +91,13 @@ namespace vecdb {
 //
 // Thread safety
 // -------------
-// Not thread-safe; synchronization is added in a later step.
+// * Any number of threads may SEARCH one index at the same time: searches
+//   only read the graph, and each borrows its own scratch space from a pool
+//   (VisitedPool below).
+// * Inserts and other modifications must not run at the same time as each
+//   other or as any search. The caller provides that exclusion;
+//   DurableHNSWIndex does it with a reader/writer lock (searches shared,
+//   inserts exclusive).
 
 // Dense internal node number == row in the VectorStore. 32 bits caps the
 // index at ~4.29 billion vectors, far beyond what one node will hold.
@@ -589,9 +597,9 @@ private:
     // tag equals the current epoch, so nothing has to be cleared between
     // searches. Tags are only cleared when the 32-bit epoch wraps around.
     //
-    // It is scratch space, hence `mutable` (searches are const). That makes
-    // concurrent searches on one index unsafe, consistent with the class
-    // not being thread-safe yet; a per-thread pool will replace it.
+    // Each search needs its own: two searches sharing one would overwrite
+    // each other's tags (and, as the index grows, one could resize the tag
+    // array while the other reads it: a crash). See VisitedPool.
     class VisitedSet {
     public:
         void start(std::size_t node_count);   // begin a new search
@@ -599,6 +607,46 @@ private:
     private:
         std::vector<std::uint32_t> tags_;
         std::uint32_t epoch_ = 0;
+    };
+
+    // A pool of VisitedSets, so CONCURRENT SEARCHES on one index are safe:
+    // every search borrows a set for its duration and returns it after, and
+    // a set is never used by two searches at once. Sets are reused rather
+    // than allocated per search (allocating and zeroing a tag per node would
+    // cost more than the search). The pool grows to the number of searches
+    // that ever ran at the same time. This is the same idea as hnswlib's
+    // VisitedListPool.
+    //
+    // Searches are const, so the pool is `mutable`; its mutex makes borrowing
+    // and returning thread-safe. Copying an index gives the copy an empty
+    // pool (scratch space is not part of an index's value).
+    class VisitedPool {
+    public:
+        VisitedPool() = default;
+        VisitedPool(const VisitedPool&) {}
+        VisitedPool& operator=(const VisitedPool&) { return *this; }
+
+        // A borrowed set, returned to the pool when the lease goes out of scope.
+        class Lease {
+        public:
+            Lease(const VisitedPool& pool, std::unique_ptr<VisitedSet> set)
+                : pool_(pool), set_(std::move(set)) {}
+            ~Lease() { pool_.release(std::move(set_)); }
+            Lease(const Lease&) = delete;
+            Lease& operator=(const Lease&) = delete;
+            VisitedSet& operator*() const { return *set_; }
+            VisitedSet* operator->() const { return set_.get(); }
+        private:
+            const VisitedPool& pool_;
+            std::unique_ptr<VisitedSet> set_;
+        };
+
+        Lease acquire() const;  // a free set, or a new one if none is free
+
+    private:
+        void release(std::unique_ptr<VisitedSet> set) const noexcept;
+        mutable std::mutex mutex_;
+        mutable std::vector<std::unique_ptr<VisitedSet>> free_;
     };
 
     HNSWParams params_;
@@ -610,7 +658,7 @@ private:
     std::optional<NodeId> entry_point_;   // unset iff empty
     int max_layer_ = -1;                  // -1 iff empty
     std::mt19937_64 rng_;                 // level generator, seeded
-    mutable VisitedSet visited_;          // scratch for searches
+    VisitedPool visited_pool_;            // per-search scratch; makes concurrent searches safe
 };
 
 }  // namespace vecdb
