@@ -41,6 +41,14 @@
 //
 //   Insert payload: id u64 | dim u32 | dim x f32      (N = 12 + 4 * dim)
 //   Delete payload: id u64                            (N = 8)
+//   LogStart payload: log_id u64 | base_lsn u64       (N = 16)
+//
+//   LogStart (type 3) is the first record of every write-ahead log created
+//   since log compaction was added (storage.h). It names the log (a random
+//   log_id) and says which log sequence number its first data record has
+//   (base_lsn), so positions stay meaningful after old records are removed.
+//   Readers older than it reject type 3 as unknown: new logs are not
+//   readable by older builds, but old logs are readable by new ones.
 //
 // WHY EACH FIELD EXISTS
 //   magic        a reader can tell a record from garbage (e.g. a file that is
@@ -95,13 +103,15 @@ inline constexpr std::uint32_t kMaxPayloadSize = 64u << 20;
 enum class RecordType : std::uint8_t {
     Insert = 1,  // store `vector` under `id`
     Delete = 2,  // remove `id`; `vector` is empty
+    LogStart = 3,  // write-ahead log header: `id` = log id, `lsn` = base LSN
 };
 
 // One logged operation.
 struct Record {
     RecordType type = RecordType::Insert;
     VectorId id = 0;
-    Vector vector;  // Insert only; empty for Delete
+    Vector vector;  // Insert only; empty for Delete and LogStart
+    std::uint64_t lsn = 0;  // LogStart only: sequence number of the log's first data record
 
     // Bit-exact comparison: two floats are equal only if their bit patterns
     // are, so NaN == NaN here and -0.0 != +0.0. That is what "round-trips
@@ -112,12 +122,13 @@ struct Record {
 // Convenience constructors.
 Record insert_record(VectorId id, Vector v);
 Record delete_record(VectorId id);
+Record log_start_record(std::uint64_t log_id, std::uint64_t base_lsn);
 
 // ---- Encoding ------------------------------------------------------------------
 
 // Appends the encoded record to `out`. Throws std::invalid_argument for a
 // record that cannot be represented: an Insert with an empty vector or a
-// payload above kMaxPayloadSize, or a Delete carrying a vector.
+// payload above kMaxPayloadSize, or a Delete/LogStart carrying a vector.
 void encode_record(const Record& record, std::vector<std::uint8_t>& out);
 
 // Same, returning a fresh buffer.
@@ -177,6 +188,11 @@ ReadResult read_records(const std::string& path);
 
 // CRC-32 (IEEE 802.3 polynomial, as used by zip, PNG and Ethernet), so the
 // checksums can be verified with standard tools (e.g. Python's zlib.crc32).
-std::uint32_t crc32(std::span<const std::uint8_t> bytes);
+//
+// Incremental, with the same convention as zlib: pass the CRC of the data so
+// far as `previous` to continue it, so crc32(b, crc32(a)) == crc32(a + b).
+// That lets a large file be checksummed piece by piece as it streams
+// (snapshots), without holding it all in memory.
+std::uint32_t crc32(std::span<const std::uint8_t> bytes, std::uint32_t previous = 0);
 
 }  // namespace vecdb

@@ -65,6 +65,9 @@ struct TempLog {
 
 WalOptions no_sync() { return WalOptions{SyncMode::None}; }
 
+// Every log starts with a LogStart header record (log id + base LSN).
+const std::size_t kHeader = encoded_size(log_start_record(0, 0));
+
 // Deterministic vector for an id, so a reader can check any record on its own.
 Vector vector_for(VectorId id, std::size_t dim = 16) {
     Vector v(dim);
@@ -109,7 +112,10 @@ TEST(WalBasics, NewLogIsCreatedEmptyAndSyncsByDefault) {
     TempLog file;
     WriteAheadLog wal(file.str());
     EXPECT_TRUE(wal.recovery().created);
-    EXPECT_EQ(wal.size_bytes(), 0u);
+    EXPECT_EQ(wal.size_bytes(), kHeader);        // just the header
+    EXPECT_NE(wal.log_id(), 0u);                 // a fresh random id
+    EXPECT_EQ(wal.base_lsn(), 0u);
+    EXPECT_EQ(wal.end_lsn(), 0u);
     EXPECT_EQ(wal.sync_mode(), SyncMode::Full);  // durable unless told otherwise
     EXPECT_TRUE(fs::exists(file.path));          // created eagerly, on open
 
@@ -187,8 +193,8 @@ TEST(WalBasics, InvalidRecordWritesNothing) {
     TempLog file;
     WriteAheadLog wal(file.str());
     EXPECT_THROW(wal.append_insert(1, {}), std::invalid_argument);
-    EXPECT_EQ(wal.size_bytes(), 0u);
-    EXPECT_EQ(fs::file_size(file.path), 0u);
+    EXPECT_EQ(wal.size_bytes(), kHeader);
+    EXPECT_EQ(fs::file_size(file.path), kHeader);
     EXPECT_EQ(wal.stats().appends, 0u);
     EXPECT_EQ(wal.stats().syncs, 0u);
     EXPECT_FALSE(wal.failed());  // validation errors don't break the log
@@ -283,7 +289,7 @@ TEST(WalRecovery, CorruptLogRefusesToOpenAndIsLeftUntouched) {
     }
     std::vector<std::uint8_t> bytes = file_bytes(file.path);
     const std::size_t second = encoded_size(insert_record(0, vector_for(0)));
-    bytes[second + 30] ^= 0x01;  // one flipped bit inside record 2's vector
+    bytes[kHeader + second + 30] ^= 0x01;  // one flipped bit inside record 2's vector
     write_bytes(file.path, bytes);
 
     try {
@@ -373,7 +379,7 @@ TEST(WalCrash, FailedWriteIsRolledBackAndTheLogStaysUsable) {
         int code = 0;
         try {
             ::signal(SIGXFSZ, SIG_IGN);  // get EFBIG from write() instead of being killed
-            const rlim_t limit = static_cast<rlim_t>(3 * rec + rec / 2);
+            const rlim_t limit = static_cast<rlim_t>(kHeader + 3 * rec + rec / 2);
             rlimit rl{limit, limit};
             if (::setrlimit(RLIMIT_FSIZE, &rl) != 0) ::_exit(90);
 
@@ -387,8 +393,8 @@ TEST(WalCrash, FailedWriteIsRolledBackAndTheLogStaysUsable) {
             }
             if (!threw) code |= 1;                         // the over-limit append must fail
             if (wal.failed()) code |= 2;                   // ...without breaking the log
-            if (wal.size_bytes() != 3 * rec) code |= 4;    // ...or counting the failed bytes
-            if (fs::file_size(file.path) != 3 * rec) code |= 8;  // partial bytes rolled back
+            if (wal.size_bytes() != kHeader + 3 * rec) code |= 4;    // ...or counting the failed bytes
+            if (fs::file_size(file.path) != kHeader + 3 * rec) code |= 8;  // partial bytes rolled back
             wal.append_delete(42);                         // a small record still fits
             const ReadResult r = wal.read_all();
             if (!r.clean() || r.records.size() != 4) code |= 16;

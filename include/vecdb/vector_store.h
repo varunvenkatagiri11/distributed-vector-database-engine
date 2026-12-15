@@ -95,6 +95,13 @@ public:
     // ID stored in `row`. Caller guarantees row < size().
     VectorId id_at(std::size_t row) const noexcept { return ids_[row]; }
 
+    // Read-only view of the vector stored in `row` (row < size()), straight
+    // into the buffer: no copy, no hash lookup. Invalidated by the next
+    // insert (the buffer may move). Used to stream every vector to a snapshot.
+    VectorView row(std::size_t row) const noexcept {
+        return VectorView(data_.data() + row * dim_, dim_);
+    }
+
     // Read-only view of the vector in `row`, pointing straight into the
     // contiguous buffer (no copy). Caller guarantees row < size(). The view
     // is invalidated by the next insert(), which may reallocate the buffer.

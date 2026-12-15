@@ -19,6 +19,8 @@ A distributed vector database: it stores high-dimensional vectors (for example, 
 | Binary record format (serialization) | done | `src/storage/serialization.cpp` |
 | Write-ahead log (fsync, crash recovery, locking) | done | `src/storage/wal.cpp` |
 | Durable HNSW index (log-then-apply, startup replay) | done; inserts only | `src/storage/durable_index.cpp` |
+| Snapshots (config + vectors + WAL position, atomic write) | done; graph edges not stored yet | `src/storage/snapshot.cpp` |
+| Checkpoints + log compaction (log stays bounded) | done | `src/storage/wal.cpp`, `src/storage/durable_index.cpp` |
 | Thread pool | done, not wired in yet | `src/concurrency/thread_pool.cpp` |
 | Storage node / coordinator servers | placeholders | `src/node/`, `src/coordinator/` |
 | Network API | defined, not compiled yet | `proto/vecdb.proto` |
@@ -75,11 +77,52 @@ open log ──► take exclusive lock (flock); a second writer fails here
                ├─ torn tail      → truncate the file to the last whole record, sync
                │                   (that record was never acknowledged)
                └─ corrupt        → refuse to start (std::runtime_error), file untouched
-         ──► replay in log order into a fresh HNSWIndex
+               ├─ first record = LogStart header → log id + base LSN
+               │  (none: legacy log, id 0, base 0); stray "<log>.compact" deleted
+         ──► snapshot exists? (only if snapshots are enabled)
+               ├─ read + verify it (size, header, CRC-32)  → damaged: refuse to start
+               ├─ configuration == HNSWParams (except ef_search)?  → no: refuse, naming the field
+               ├─ same log id?                             → no: refuse (another log)
+               ├─ log base LSN ≤ snapshot LSN ≤ log end?   → no: refuse (records missing / log cut short)
+               └─ re-insert its vectors in original order; skip log records below its LSN
+            no snapshot, but log base LSN > 0 → refuse (retired records are gone with it)
+         ──► replay the remaining log records, in order, into the HNSWIndex
                ├─ insert, new id          → HNSWIndex::insert()
                ├─ insert, id seen before  → skip; first wins (identical / conflicting counted)
                ├─ invalid vector / wrong dimension / delete record → refuse to start
                └─ same seed + same order  → the identical graph as before the restart
+         ──► snapshots enabled but none existed → checkpoint now (configuration on disk)
+         ──► log records were skipped (a checkpoint crashed between its two steps)
+               → finish it: compact the log up to the snapshot's LSN
+```
+
+### Checkpoint (`DurableHNSWIndex::checkpoint` / `save_snapshot`, or automatic)
+
+```
+trigger: explicit call, or an insert that leaves the log ≥ checkpoint_log_bytes (default 64 MiB)
+  1. SNAPSHOT (below), covering LSNs < log end LSN ──── fails? → stop: log untouched
+  2. COMPACT the log, only after step 1 is durable:
+       write "<log>.compact": LogStart(same id, base = snapshot LSN) + records ≥ that LSN
+       ──► lock it (flock) ──► sync it ──► rename over the log   ← the atomic step
+       ──► switch the descriptor to it ──► sync the directory
+       fails before the rename → old log intact and still in use
+       directory sync fails   → log refuses appends until reopened
+  crash before step 1 completes → old snapshot + full log
+  crash between steps           → new snapshot + full log; startup skips and compacts
+  crash during step 2           → complete old or complete new log
+```
+
+### Saving a snapshot (step 1 of a checkpoint)
+
+```
+snapshot mutex (one save at a time) ──► shared index lock (inserts wait, searches continue)
+  ──► sync the log (the snapshot must not point past the log's durable end)
+  ──► write "<path>.tmp": header (magic, version, config, log id + LSN, count)
+                          + every (id, vector) in insertion order + CRC-32
+  ──► sync the temp file ──► close ──► rename(tmp, path)   ← the atomic step
+  ──► sync the directory (makes the rename durable)
+  crash before the rename → old snapshot intact, stray .tmp ignored and overwritten later
+  crash after the rename  → new snapshot complete
 ```
 
 ### Planned distributed flow
@@ -103,6 +146,7 @@ Writes go to the node that owns the vector's shard, which appends to its write-a
 | CMake + GoogleTest fetched at configure time | system-installed GoogleTest | Nothing to install; the pinned version (1.15.2) gives the same results on every machine and in CI. |
 | One library (`vecdb_core`) linked by every program | compiling sources into each program | Each file compiles once; programs and tests share exactly the same code. |
 | AddressSanitizer + UBSan build option and CI job | only normal builds | Memory bugs in C++ often don't crash; the sanitizers turn them into test failures. |
+| Separate ThreadSanitizer build (`-DVECDB_TSAN=ON`) and CI job for multithreaded tests | relying on ASan and repeated runs | ASan can't see data races, and a race may pass thousands of runs before crashing (bug 13). TSan can't be combined with ASan, hence a separate build. |
 
 ### Distances
 
@@ -154,6 +198,7 @@ Writes go to the node that owns the vector's shard, which appends to its write-a
 | Exact duplicates: one copy covers the others; ties refilled newest-first | treating copies like any other candidate | Groups of identical vectors walled themselves off (bug 6). |
 | Layer-0 limit M0 = 2·M | same limit on every layer | Layer 0 holds every node and does most of the work; the paper recommends 2·M. |
 | Visited set with an "epoch" counter | clearing a `std::vector<bool>` or using `unordered_set` per search | Starting a new search is O(1) (bump the epoch) instead of O(n) or a hash-set allocation. |
+| A pool of visited sets, one borrowed per search (`VisitedPool`) | one shared set (the original); allocating a set per search; `thread_local` sets | Lets any number of threads search one index at once (bug 13). Reusing sets avoids an O(n) allocation per search; unlike `thread_local`, the pool belongs to the index, so its memory goes away with it. |
 | Candidate **min-heap** + result **max-heap** capped at ef | a sorted list | The two standard heaps of best-first search: next node to expand is the closest; the worst kept result is evicted in O(log ef). |
 | `ef` raised to `k` when smaller | returning fewer than k results | A heap smaller than k could never return k results. |
 | (distance, NodeId) ranking everywhere | distance only | Every build and search is deterministic. |
@@ -210,9 +255,47 @@ Writes go to the node that owns the vector's shard, which appends to its write-a
 | Replay duplicates: first insert of an id wins | last wins; refuse to start | Matches what the live index did (a second insert of an id was rejected), and skipping before inserting keeps the random levels in step, so the rebuilt graph is identical. |
 | Refuse to start on a record that can't be applied | skip it | Skipping would drop an acknowledged insert. A wrong dimension usually means the wrong parameters were passed. |
 | Exclusive lock for inserts, shared lock for searches (`std::shared_mutex`) | one mutex for everything; lock-free | Inserts must reach the log in the order they are applied (replay depends on it); searches can run in parallel with each other, which is safe because each borrows its own scratch space (bug 13). |
-| Rebuild the graph on replay | storing the graph in the log | Keeps the log small and simple. The cost is restart time (as long as the original build); snapshots will fix that. |
+| Rebuild the graph on replay | storing the graph in the log | Keeps the log small and simple. The cost is restart time (as long as the original build). |
 
-What syncing costs (this Mac, [wal_benchmark.md](benchmarks/results/wal_benchmark.md)): a write into the OS cache is about 10 µs, `fsync` about 55 µs, `F_FULLFSYNC` about 2.7 ms. An HNSW insert is about 0.3 ms, so `Full` makes durable inserts about 9× slower (333/s), while `None`/`Fsync` add 10–20%. Batching 100 records per sync gives about 30,000 durable records/s.
+What syncing costs (this Mac, [wal_benchmark.md](benchmarks/results/wal_benchmark.md)): a write into the OS cache is under 10 µs, `fsync` about 35–55 µs, `F_FULLFSYNC` about 3 ms. An HNSW insert is about 0.25–0.3 ms, so `Full` makes durable inserts about 10× slower (~300–330/s), while `None`/`Fsync` add 3–20%. Batching 100 records per sync gives roughly 24,000–30,000 durable records/s. (Two runs; the laptop varies by about ±30%.)
+
+### Snapshots
+
+| Choice | Over | Why |
+|---|---|---|
+| Write to a temp file, sync, close, `rename`, sync the directory | overwriting the snapshot in place | `rename` within one directory replaces a file atomically, so a crash at any moment leaves the complete old or the complete new snapshot. Writing in place would destroy the only good copy if interrupted. |
+| Sync the temp file BEFORE renaming | renaming first, syncing later | Otherwise a power loss could leave the new name pointing at data that never reached the disk. |
+| Sync the directory after renaming | trusting the rename | The rename is a change to the directory; until the directory is synced it can be lost on power loss (then the old snapshot reappears, which is still consistent). |
+| Temp file in the same directory, fixed name `<path>.tmp` | a system temp dir; unique names | `rename` is only atomic within one file system. One fixed name means a crash leaves at most one stray file, overwritten by the next save; saves are serialized by a mutex, so they never share it at the same time. |
+| Store the configuration (all `HNSWParams`) in the snapshot | relying on the caller | The collection describes itself; reopening with a different M or seed (which the log alone can't detect) is now refused, naming the field. `ef_search` may differ: it only affects queries. |
+| Store the WAL position as log id + LSN (format v2) | record count + byte offset (v1) | Byte offsets stop meaning anything once the log is compacted; an LSN names the same record forever. The random log id catches a lost or replaced log, which v1's offset check used to do. v1 files are refused with a clear message (they only existed during development). |
+| Vectors in insertion order, no graph edges | storing the whole graph | Insertion order + the seed rebuild the identical graph, and the file stays ~1.5× smaller. The cost is restart time (the graph rebuild dominates: see below); storing edges is the next step. |
+| Whole-file size fully determined by the header, checked before allocating | trusting the vector count | A damaged count can't trigger a huge allocation, and truncated or extended files are caught before reading the body. |
+| One CRC-32 over the file, computed while streaming (incremental CRC) | per-row checksums; reading the file twice | Detects any damage with 4 bytes, without holding the file twice in memory. |
+| Snapshot holds the shared lock (inserts wait, searches don't) | stopping everything; copying the data first | Vectors and log position must describe the same moment; inserts are the only thing that changes them. Copying first would double memory. A save of 20K vectors takes ~50 ms. |
+| Write a snapshot at first startup | only when asked | Puts the configuration on disk from the beginning. |
+| Refuse to start on any snapshot problem | falling back to replaying the whole log | After compaction the log alone no longer holds everything, so a fallback would silently lose the retired records. |
+
+What snapshots cost (this Mac, [wal_benchmark.md](benchmarks/results/wal_benchmark.md)): saving 20K 128-dimension vectors takes ~50 ms (~190 MiB/s, 9.9 MiB), loading and verifying ~45 ms. Restoring 20K from a snapshot plus 2K from the log took 7.6 s, about the same as replaying a 20K-record log, because both rebuild the graph.
+
+### Checkpoints and log compaction
+
+| Choice | Over | Why |
+|---|---|---|
+| Log sequence numbers (LSNs): absolute record index, stored once in a LogStart header as the base | byte offsets; an LSN in every record | Offsets change when old records are removed; LSNs don't, so a snapshot's position stays valid across compactions. One header costs 32 bytes per file instead of 8 per record, and the existing record format is unchanged. |
+| Random 64-bit log id in the header, kept by compaction | the file path; a creation time | Lets a snapshot tell "its" log from a new one at the same path (deleted and recreated, restored from elsewhere). Compaction keeps the id because it is the same log, shortened. |
+| Rewrite the kept tail into a new file and `rename` it over the log | cutting the front off in place; a log of many segment files | No portable call removes the start of a file, and rewriting in place could destroy the only copy. After a checkpoint the tail is small (just what arrived during the snapshot), so copying it is cheap. Segment files are the scalable alternative if tails become large. |
+| Lock the new file before the rename | locking after | There is never a moment where the log's name points at an unlocked file a second writer could open. |
+| Snapshot first, durable, then compact | compacting first, or both together | Records leave the log only once a durable snapshot holds them. Every crash point leaves either the old state or one that startup can finish (tested by killing the process at random moments). |
+| A failed directory sync after the rename marks the log failed | carrying on | A power loss could then bring the old log back while new appends went to the new one, silently losing them. Same rule as a failed fsync. |
+| Startup finishes an interrupted checkpoint | leaving the covered records | The snapshot already holds them; compacting at startup restores the "log stays bounded" guarantee without needing a new snapshot. |
+| Refuse to start when the log's base LSN is above the snapshot's, or above 0 with no snapshot | replaying what's there | Either way records were retired into a snapshot that is now missing or outdated; starting would silently drop them. |
+| Automatic checkpoints by log size (`checkpoint_log_bytes`, 64 MiB default) | by time; by record count; only manual | Log size is what grows on disk and what replay time depends on. Size-based also adapts to vector dimension. 0 turns it off. |
+| An automatic checkpoint that fails doesn't fail the insert that triggered it | throwing from `insert` | The insert was already durable and acknowledged; the failure is counted in `checkpoint_stats()` and retried on later inserts. |
+| `try_lock` for the automatic checkpoint | blocking | An explicit checkpoint holds the snapshot mutex and waits for the index lock the insert holds; blocking would deadlock. That checkpoint compacts the log anyway. |
+| Whole-snapshot rewrite per checkpoint | incremental snapshots | Simple and correct; 20K vectors take ~60 ms. For very large collections this becomes the cost to cut, by storing graph edges and writing incremental deltas. |
+
+What checkpoints cost ([wal_benchmark.md](benchmarks/results/wal_benchmark.md), 20K inserts): without them the log reached 10.3 MiB; with a 1 MiB threshold it never exceeded 1 MiB (10 checkpoints) and insert throughput was unchanged within run-to-run noise.
 
 ### Concurrency and network (planned parts)
 
@@ -308,6 +391,11 @@ Each entry: what went wrong, how we found it, the cause, and the fix.
 - **Fix:** a pool of visited arrays (`VisitedPool`, the same idea as hnswlib's `VisitedListPool`): each search borrows one for its duration, so no two searches share scratch space, and arrays are reused instead of allocated per search. Concurrent searches on one `HNSWIndex` are now documented as safe.
 - **Prevention:** a new test runs 8 threads of searches on one index and checks every result against a lone search. A `-DVECDB_TSAN=ON` build option and a ThreadSanitizer CI job now run the multithreaded tests, since AddressSanitizer cannot see races.
 
+### 14. The snapshot benchmark claimed a sync it didn't do (tooling)
+- **Symptom:** the first snapshot benchmark printed "Full sync" in its heading, but the index it saved from was opened with `SyncMode::None`, so no sync happened.
+- **Found by:** checking the benchmark's setup against its output before saving the results.
+- **Fix:** the benchmark now times `write_snapshot` explicitly with `SyncMode::None` and with `SyncMode::Full`, each labeled. (The difference turned out to be small: one `F_FULLFSYNC` per 10 MiB file.)
+
 ---
 
 ## 5. Known limitations and next steps
@@ -316,8 +404,10 @@ Each entry: what went wrong, how we found it, the cause, and the fix.
 - Small M (≤ 8) in high dimensions: rare unreachable nodes (bug 9 side finding). Use M ≥ 12.
 - No deletes in HNSW yet, so the durable index logs inserts only (a delete record in the log refuses to start).
 - Durable inserts sync one at a time: with `SyncMode::Full` about 333/s on this Mac. Automatic group commit across concurrent inserts is the next optimization.
-- Restart rebuilds the graph from the log (~9 s for 20K vectors, minutes for millions); snapshots will bound this. The log does not store the index parameters: reopen with the same `HNSWParams` (a wrong dimension is caught, a different M or seed is not).
-- The log grows forever: no checkpointing or truncation yet.
+- Restart rebuilds the graph (~7 s for 20K vectors, minutes for millions), with or without a snapshot. Storing the graph's edges in the snapshot will fix this.
+- Each checkpoint rewrites the whole snapshot, so its cost grows with the collection (~60 ms per 20K vectors here); the threshold trades log size against that.
+- With `SyncMode::None` nothing is synced, so a power loss (not a process crash) during a checkpoint can lose data.
+- Without snapshots enabled, the log does not store the index parameters (a wrong dimension is caught, a different M or seed is not). With snapshots, all are checked.
 - A sync failure is handled by design but can't be triggered in tests; write failures, crashes (SIGKILL) and torn tails are tested.
 - FAISS still builds ~1.5–2× faster and searches somewhat faster at equal recall; it uses hand-tuned SIMD kernels.
-- Next: snapshots and log truncation, deletes, group commit, the gRPC servers, sharding.
+- Next: storing graph edges in snapshots, deletes, group commit, the gRPC servers, sharding.

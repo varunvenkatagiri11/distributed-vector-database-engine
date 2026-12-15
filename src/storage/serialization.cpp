@@ -97,6 +97,7 @@ constexpr auto kCrcTable = make_crc_table();
 
 constexpr std::size_t kInsertFixed = 8 + 4;  // id + dim, before the floats
 constexpr std::size_t kDeletePayload = 8;    // id
+constexpr std::size_t kLogStartPayload = 16; // log id + base LSN
 
 // Payload size of `r`, or throws if the record cannot be encoded.
 std::size_t payload_size(const Record& r) {
@@ -117,6 +118,11 @@ std::size_t payload_size(const Record& r) {
                 throw std::invalid_argument("encode_record: delete record must not carry a vector");
             }
             return kDeletePayload;
+        case RecordType::LogStart:
+            if (!r.vector.empty()) {
+                throw std::invalid_argument("encode_record: log-start record must not carry a vector");
+            }
+            return kLogStartPayload;
     }
     throw std::invalid_argument("encode_record: unknown record type");
 }
@@ -135,7 +141,7 @@ DecodeResult fail(DecodeStatus status, std::string why) {
 // =============================================================================
 
 bool Record::operator==(const Record& other) const {
-    if (type != other.type || id != other.id || vector.size() != other.vector.size()) return false;
+    if (type != other.type || id != other.id || lsn != other.lsn || vector.size() != other.vector.size()) return false;
     // Compare bit patterns, not float values (see the header).
     return vector.empty() ||
            std::memcmp(vector.data(), other.vector.data(), vector.size() * sizeof(float)) == 0;
@@ -143,9 +149,14 @@ bool Record::operator==(const Record& other) const {
 
 Record insert_record(VectorId id, Vector v) { return {RecordType::Insert, id, std::move(v)}; }
 Record delete_record(VectorId id) { return {RecordType::Delete, id, {}}; }
+Record log_start_record(std::uint64_t log_id, std::uint64_t base_lsn) {
+    return {RecordType::LogStart, log_id, {}, base_lsn};
+}
 
-std::uint32_t crc32(std::span<const std::uint8_t> bytes) {
-    std::uint32_t c = 0xFFFFFFFFu;
+std::uint32_t crc32(std::span<const std::uint8_t> bytes, std::uint32_t previous) {
+    // The final XOR is undone first, so continuing from `previous` is the
+    // same as never having stopped.
+    std::uint32_t c = previous ^ 0xFFFFFFFFu;
     for (std::uint8_t b : bytes) c = kCrcTable[(c ^ b) & 0xFFu] ^ (c >> 8);
     return c ^ 0xFFFFFFFFu;
 }
@@ -174,6 +185,7 @@ void encode_record(const Record& record, std::vector<std::uint8_t>& out) {
     w.u32(static_cast<std::uint32_t>(payload));
     // Payload.
     w.u64(record.id);
+    if (record.type == RecordType::LogStart) w.u64(record.lsn);
     if (record.type == RecordType::Insert) {
         w.u32(static_cast<std::uint32_t>(record.vector.size()));
         for (float x : record.vector) w.f32(x);
@@ -257,6 +269,14 @@ DecodeResult decode_record(std::span<const std::uint8_t> bytes) {
             }
             result.record.type = RecordType::Delete;
             result.record.id = p.u64();
+            break;
+        case RecordType::LogStart:
+            if (payload_len != kLogStartPayload) {
+                return fail(DecodeStatus::Corrupt, "log-start payload must be 16 bytes");
+            }
+            result.record.type = RecordType::LogStart;
+            result.record.id = p.u64();
+            result.record.lsn = p.u64();
             break;
         default:
             return fail(DecodeStatus::Corrupt, "unknown record type " + std::to_string(type));

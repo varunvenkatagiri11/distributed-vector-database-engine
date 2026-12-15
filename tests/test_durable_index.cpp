@@ -408,7 +408,8 @@ TEST(DurableCrash, FailedWriteIsNotAcknowledgedOrApplied) {
         int code = 0;
         try {
             ::signal(SIGXFSZ, SIG_IGN);
-            const rlim_t limit = static_cast<rlim_t>(10 * rec + rec / 3);
+            const std::size_t header = encoded_size(log_start_record(0, 0));  // every log starts with one
+            const rlim_t limit = static_cast<rlim_t>(header + 10 * rec + rec / 3);
             rlimit rl{limit, limit};
             if (::setrlimit(RLIMIT_FSIZE, &rl) != 0) ::_exit(90);
             DurableHNSWIndex db(params(), file.str(), no_sync());

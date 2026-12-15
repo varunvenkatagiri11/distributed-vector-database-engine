@@ -65,12 +65,56 @@
 //   other parameters), an invalid vector, or a delete record (deletes are not
 //   supported yet). Starting anyway would silently drop acknowledged data.
 //
+// SNAPSHOTS (optional: DurableOptions::snapshot_path)
+//   save_snapshot() writes the collection's configuration, every vector and
+//   the current log position to a snapshot file, atomically (snapshot.h).
+//   On startup, if a snapshot exists:
+//     1. its configuration must match the HNSWParams passed in (every field
+//        except ef_search, which is a query-time setting the caller may
+//        change); otherwise the index refuses to start, naming the field;
+//     2. the snapshot's log position (log id + LSN, see storage.h) must fit
+//        this log: same log id (otherwise it is another log), and the log
+//        must hold every record from that LSN on (otherwise records were
+//        lost, and the index refuses to start rather than silently miss them);
+//     3. the snapshot's vectors are re-inserted in their original order, then
+//        only the log records from the recorded LSN on are replayed.
+//   Without a snapshot, a log whose base LSN is above 0 (older records were
+//   retired into a snapshot that is now missing) also refuses to start.
+//   The result is the identical graph: same vectors, same order, same seed.
+//   When snapshots are enabled and none exists yet, one is written right
+//   after startup, so the configuration is on disk from the start.
+//
+// CHECKPOINTS: HOW THE LOG STOPS GROWING
+//   checkpoint() (and save_snapshot(), which is the same thing) does two
+//   steps, in this order:
+//     1. save a snapshot covering every record up to the log's end LSN, and
+//        make it durable (temp file, sync, rename, sync directory);
+//     2. only then compact the log: retire every record the snapshot covers
+//        (WriteAheadLog::compact, also an atomic replace).
+//   The order is what prevents data loss: a record is removed from the log
+//   only after a durable snapshot holds it. A crash between the steps leaves
+//   a new snapshot and an uncompacted log; startup skips the covered records
+//   and finishes the compaction. A failed snapshot leaves the log untouched.
+//   With DurableOptions::checkpoint_log_bytes set (default 64 MiB), an
+//   insert that leaves the log at least that large triggers a checkpoint
+//   automatically, so the log stays bounded with no caller action. (A
+//   checkpoint rewrites the whole snapshot, so the threshold trades log size
+//   against how often all vectors are rewritten.)
+//
+//   Consistency: save_snapshot() blocks inserts (they take the exclusive
+//   lock) for its duration but not searches, so the vectors and the log
+//   position it records always match. It syncs the log first, so a durable
+//   snapshot never points past the durable end of the log.
+//
 // LIMITATIONS (roadmap)
-//   * Replay rebuilds the whole graph, which takes as long as building it did
-//     (about 20 s for 100K vectors). Snapshots will bound this.
-//   * The log does not record the index parameters; the caller must reopen
-//     with the same HNSWParams. A wrong dimension is detected, a different M
-//     or seed is not (the graph would differ but stay correct).
+//   * Restoring rebuilds the whole graph (from the snapshot's vectors plus
+//     the log), which takes as long as building it did: about 20 s for 100K
+//     vectors. Storing the graph's edges in the snapshot will fix this.
+//   * With SyncMode::None nothing is synced, so a power loss during a
+//     checkpoint can lose data (a process crash cannot).
+//   * Without snapshots the log does not record the index parameters: the
+//     caller must reopen with the same HNSWParams. A wrong dimension is
+//     detected, a different M or seed is not.
 //   * No deletes yet.
 //
 // THREAD SAFETY
@@ -81,11 +125,13 @@
 #pragma once
 
 #include <cstddef>
+#include <mutex>
 #include <shared_mutex>
 #include <string>
 #include <vector>
 
 #include "vecdb/hnsw_index.h"
+#include "vecdb/snapshot.h"
 #include "vecdb/storage.h"
 #include "vecdb/types.h"
 
@@ -99,7 +145,34 @@ struct ReplayReport {
     std::size_t identical_duplicates = 0;    // repeated (id, vector): skipped
     std::size_t conflicting_duplicates = 0;  // repeated id with a different vector: skipped, first wins
     std::uint64_t truncated_bytes = 0;       // torn last record trimmed off (crash mid-append)
-    double seconds = 0;                      // wall time of the replay
+    bool snapshot_loaded = false;            // started from a snapshot
+    std::size_t snapshot_vectors = 0;        // vectors restored from it
+    std::size_t records_skipped = 0;         // log records already covered by the snapshot
+    bool snapshot_written = false;           // no snapshot existed; one was written at startup
+    bool compaction_finished = false;        // a checkpoint interrupted between its steps was completed
+    double seconds = 0;                      // wall time of the whole recovery
+};
+
+struct DurableOptions {
+    WalOptions wal;             // log sync policy; also used for snapshot syncs
+    std::string snapshot_path;  // where snapshots live; empty = snapshots disabled
+    // Automatic checkpoint once the log reaches this many bytes (0 = only
+    // when checkpoint()/save_snapshot() is called). Needs snapshot_path.
+    std::uint64_t checkpoint_log_bytes = 64ull << 20;
+};
+
+// What one checkpoint did.
+struct CheckpointResult {
+    SnapshotInfo snapshot;        // the snapshot written
+    CompactionResult compaction;  // the log records it retired
+};
+
+// Checkpoint counters since the index was opened.
+struct CheckpointStats {
+    std::uint64_t checkpoints = 0;       // successful, explicit or automatic
+    std::uint64_t automatic = 0;         // ...of which triggered by checkpoint_log_bytes
+    std::uint64_t failures = 0;          // automatic checkpoints that failed (inserts still succeeded)
+    std::string last_error;              // message of the most recent failure
 };
 
 class DurableHNSWIndex {
@@ -110,6 +183,12 @@ public:
     // open elsewhere, or holds a record that can't be replayed.
     DurableHNSWIndex(HNSWParams params, std::string wal_path, WalOptions wal_options = {});
 
+    // Same, with snapshots: restores from the snapshot at
+    // options.snapshot_path plus the log tail (see SNAPSHOTS). Also throws
+    // std::runtime_error if the snapshot is damaged, its configuration doesn't
+    // match `params`, or it doesn't match the log.
+    DurableHNSWIndex(HNSWParams params, std::string wal_path, DurableOptions options);
+
     // Durable insert: validate -> log -> apply -> return. See the header
     // comment for exactly what each outcome means.
     void insert(VectorId id, const Vector& v);
@@ -119,6 +198,21 @@ public:
 
     // Forces all logged inserts to stable storage (matters with SyncMode::None).
     void sync();
+
+    // CHECKPOINT: saves a consistent snapshot (configuration, every vector,
+    // log position) atomically, then retires the log records it covers (see
+    // CHECKPOINTS). Inserts wait while it runs; searches continue. Throws
+    // std::logic_error if snapshots are disabled, std::runtime_error on an
+    // I/O error: if the snapshot failed, the previous snapshot and the log
+    // are untouched; if only the compaction failed, the new snapshot is in
+    // place and the log still holds everything (or, if its final directory
+    // sync failed, the log refuses appends until reopened).
+    CheckpointResult checkpoint();
+
+    // The same checkpoint, returning just the snapshot's details.
+    SnapshotInfo save_snapshot() { return checkpoint().snapshot; }
+
+    CheckpointStats checkpoint_stats() const;
 
     std::size_t size() const;
     bool contains(VectorId id) const;
@@ -132,14 +226,21 @@ public:
     const WriteAheadLog& wal() const noexcept { return wal_; }
 
 private:
-    // Rebuilds index_ from the records the log found on open.
-    void replay();
+    // Restores index_ from the snapshot (if any) and the log.
+    void recover();
+    // Re-inserts log records [first, end) into index_, handling duplicates.
+    void replay_records(const std::vector<Record>& records, std::size_t first);
+    // Snapshot then compaction. Caller holds snapshot_mutex_ and excludes inserts.
+    CheckpointResult checkpoint_locked();
 
     HNSWIndex index_;
     WriteAheadLog wal_;
     ReplayReport report_;
+    DurableOptions options_;
     bool failed_ = false;
-    mutable std::shared_mutex mutex_;  // exclusive: insert; shared: search/inspection
+    mutable std::shared_mutex mutex_;  // exclusive: insert; shared: search/inspection/snapshot
+    mutable std::mutex snapshot_mutex_;  // one checkpoint at a time; also guards checkpoint_stats_
+    CheckpointStats checkpoint_stats_;
 };
 
 }  // namespace vecdb

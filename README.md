@@ -11,9 +11,9 @@ see [DESIGN_CHOICES.md](DESIGN_CHOICES.md).
 | Path | Purpose |
 |------|---------|
 | `include/vecdb/` | Public headers |
-| `src/core/` | Distance metrics, shared types |
-| `src/hnsw/` | HNSW index (currently brute-force placeholder) |
-| `src/storage/` | Vector storage, binary record format, write-ahead log, durable index |
+| `src/core/` | Distance metrics, exact (brute-force) search |
+| `src/hnsw/` | HNSW approximate-nearest-neighbor index |
+| `src/storage/` | Vector storage, binary record format, write-ahead log (with compaction), snapshots, durable index with checkpoints |
 | `src/concurrency/` | Thread pool, locking primitives |
 | `src/node/` | Storage/query node binary |
 | `src/coordinator/` | Coordinator binary (routing, shard map, top-k merge) |
@@ -33,6 +33,58 @@ cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ./build/inspect_hnsw_graph   # builds and prints a small HNSW graph
 ```
+
+## Testing with sanitizers
+
+Two extra builds catch bugs that normal tests can miss. Each needs its own
+build directory (they can't be combined); CI runs both on every push.
+
+```bash
+# Memory errors and undefined behavior: AddressSanitizer + UBSan, whole suite
+cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DVECDB_SANITIZE=ON
+cmake --build build-asan --parallel && ctest --test-dir build-asan --output-on-failure --parallel 4
+
+# Data races between threads: ThreadSanitizer, multithreaded tests
+cmake -S . -B build-tsan -DCMAKE_BUILD_TYPE=Debug -DVECDB_TSAN=ON
+cmake --build build-tsan --target vecdb_tests --parallel
+ctest --test-dir build-tsan --output-on-failure -R "Concurren|Thread|Parallel"
+```
+
+## Durable inserts
+
+`DurableHNSWIndex` logs every insert to a write-ahead log on disk before
+applying it, and rebuilds the index from the log on startup:
+
+```cpp
+vecdb::HNSWParams params;
+params.dim = 128;
+vecdb::DurableHNSWIndex db(params, "data/vectors.wal");  // replays the log if it exists
+db.insert(42, embedding);           // returns only once the insert is on disk
+auto hits = db.search(query, 10);   // safe to call from many threads
+```
+
+With a snapshot path, the collection can also be saved as a snapshot: its
+configuration, every vector and the log position, written to a temporary
+file, synced and atomically renamed into place. Startup then loads the
+snapshot and replays only the log records written after it:
+
+```cpp
+vecdb::DurableOptions options;
+options.snapshot_path = "data/vectors.snapshot";
+vecdb::DurableHNSWIndex db(params, "data/vectors.wal", options);
+db.checkpoint();   // snapshot, then retire the log records it covers;
+                   // inserts wait meanwhile, searches continue
+// After a restart: snapshot + log tail -> the identical index.
+```
+
+Checkpoints keep the log from growing forever. They also run automatically
+whenever the log reaches `options.checkpoint_log_bytes` (64 MiB by default,
+0 = off). The snapshot is made durable before any log record is retired, so
+a crash at any point loses nothing that was acknowledged.
+
+Guarantees, failure behavior and recovery are documented in
+[durable_index.h](include/vecdb/durable_index.h), [storage.h](include/vecdb/storage.h)
+and [snapshot.h](include/vecdb/snapshot.h).
 
 ## Benchmarks
 
@@ -70,7 +122,8 @@ python3 -m venv .venv && .venv/bin/pip install numpy hnswlib faiss-cpu
 Latest run: [hnsw_benchmark.md](benchmarks/results/hnsw_benchmark.md).
 
 Durability cost: WAL appends per sync mode, group commit, durable vs
-in-memory inserts, and restart (replay) time:
+in-memory inserts, restart (replay) time, snapshot save/restore, and log
+size with automatic checkpoints:
 
 ```bash
 cmake --build build-release --target bench_wal
@@ -100,7 +153,9 @@ pip install -e python
 - [x] Benchmarks against hnswlib and FAISS
 - [x] Versioned binary record format; write-ahead log on top of it
 - [x] Durable write-ahead log (fsync, crash recovery) and durable HNSW inserts with startup replay
-- [ ] Snapshots, log truncation, deletes
+- [x] Snapshots (configuration, vectors, WAL position; atomic write) and snapshot + log-tail recovery
+- [x] Checkpoints: WAL compaction after each snapshot, so the log stays bounded
+- [ ] Graph edges in snapshots (fast restart), deletes
 - [ ] gRPC servers for node and coordinator
 - [ ] Sharding, replication, and fan-out search
 - [ ] Prometheus metrics endpoint

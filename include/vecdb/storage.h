@@ -73,7 +73,31 @@
 // HOW IT FITS (planned)
 //   A storage node will append each request's record, then apply it to its
 //   index, then reply; on startup it will replay read_all() into the index.
-//   Checkpoints/snapshots and log truncation are later roadmap items.
+//
+// LOG SEQUENCE NUMBERS (LSNs) AND COMPACTION
+//   Every data record (insert/delete) has a log sequence number: 0 for the
+//   first record ever logged, 1 for the next, and so on, forever. The LSN is
+//   not stored in each record; the log's first record, a LogStart header,
+//   holds the LSN of the first data record after it (base_lsn), and each
+//   later record is one more. The header also holds a random log id, fixed
+//   when the log is created, so a snapshot can tell "this log" from another.
+//
+//     file:  [LogStart id=7f3a.. base=1000] [rec LSN 1000] [rec 1001] ...
+//
+//   Because positions are LSNs, not byte offsets, old records can be
+//   removed: compact(keep_from) rewrites the log holding only records with
+//   LSN >= keep_from, under a header with base = keep_from. A snapshot that
+//   says "I contain everything before LSN 1000" stays valid however often
+//   the log is compacted. That is how the log stops growing forever: after
+//   each snapshot (a checkpoint), the records it covers are retired.
+//
+//   compact() replaces the file the same crash-safe way snapshots do: write
+//   "<path>.compact", sync it, lock it, rename it over the log, sync the
+//   directory. A crash at any point leaves either the complete old log or
+//   the complete new one; a stray .compact file is deleted on open.
+//
+//   Logs written before LogStart existed (no header) are still readable:
+//   they are treated as log id 0 with base LSN 0.
 
 #pragma once
 
@@ -83,23 +107,14 @@
 #include <string>
 #include <vector>
 
+#include "vecdb/file_sync.h"
 #include "vecdb/serialization.h"
 #include "vecdb/types.h"
 
 namespace vecdb {
 
-// When appended records are forced to stable storage.
-enum class SyncMode {
-    // Never sync automatically (call sync() yourself). Survives a process
-    // crash, NOT a kernel crash or power loss. For bulk loads and tests.
-    None,
-    // fdatasync (Linux) / fsync (macOS) after every append. Survives a kernel
-    // crash; on macOS the drive's cache may still lose it on power loss.
-    Fsync,
-    // Strongest guarantee: F_FULLFSYNC on macOS (also flushes the drive's
-    // cache), fdatasync on Linux. Survives power loss. The default.
-    Full,
-};
+// SyncMode (None / Fsync / Full) is defined in file_sync.h.
+
 
 struct WalOptions {
     SyncMode sync = SyncMode::Full;
@@ -108,7 +123,10 @@ struct WalOptions {
 // What opening the log found.
 struct WalRecovery {
     bool created = false;               // the file did not exist and was created
-    std::size_t records = 0;            // complete records found in the existing file
+    bool legacy = false;                // an old log without a LogStart header
+    std::uint64_t log_id = 0;           // the log's id (0 for a legacy log)
+    std::uint64_t base_lsn = 0;         // LSN of the first data record in the file
+    std::size_t records = 0;            // complete DATA records found in the existing file
     std::uint64_t valid_bytes = 0;      // bytes those records occupy (= file size after recovery)
     std::uint64_t truncated_bytes = 0;  // bytes of a torn last record that were trimmed off
 };
@@ -119,6 +137,15 @@ struct WalStats {
     std::uint64_t records = 0;        // records written by those calls
     std::uint64_t bytes_written = 0;  // bytes written by those calls
     std::uint64_t syncs = 0;          // successful sync calls (automatic + explicit)
+    std::uint64_t compactions = 0;    // successful compact() calls
+};
+
+// What one compact() call did.
+struct CompactionResult {
+    std::uint64_t records_removed = 0;  // data records retired (LSN < keep_from)
+    std::uint64_t records_kept = 0;     // data records carried over
+    std::uint64_t bytes_before = 0;     // log size before
+    std::uint64_t bytes_after = 0;      // log size after
 };
 
 // Append-only, crash-safe log of index mutations, written to a single file.
@@ -161,7 +188,8 @@ public:
 
     // ---- Reading ------------------------------------------------------------------
 
-    // Reads every record in this log, in append order.
+    // Reads every DATA record in this log, in append order (the LogStart
+    // header is not included; see log_id() / base_lsn()).
     ReadResult read_all() const;
 
     // Hands over the records found while opening the log (recovery()), so
@@ -169,15 +197,40 @@ public:
     // them once; later calls return an empty vector.
     std::vector<Record> take_recovered_records();
 
-    // Reads a log file without opening it for writing (no lock, no recovery),
-    // e.g. to inspect a log that another process owns.
+    // Reads a log file's data records without opening it for writing (no
+    // lock, no recovery), e.g. to inspect a log that another process owns.
     static ReadResult read(const std::string& path);
+
+    // ---- Compaction -------------------------------------------------------------------
+
+    // Retires every data record with LSN < keep_from: atomically replaces the
+    // log with one holding only the newer records (see LOG SEQUENCE NUMBERS
+    // AND COMPACTION). Call it only for records that are safe elsewhere,
+    // i.e. covered by a durable snapshot.
+    // Throws std::invalid_argument unless base_lsn() <= keep_from <= end_lsn()
+    // (nothing changes), std::runtime_error on an I/O error: before the
+    // rename the old log is untouched and still in use; if only the final
+    // directory sync fails, the log marks itself failed (as after a failed
+    // sync), because a power loss could bring back the old file and lose
+    // appends made to the new one.
+    CompactionResult compact(std::uint64_t keep_from);
+
+    // The temporary file compact() writes before renaming it into place.
+    static std::string compaction_temp_path(const std::string& path) { return path + ".compact"; }
 
     // ---- Inspection ---------------------------------------------------------------
 
     const std::string& path() const { return path_; }
     SyncMode sync_mode() const { return options_.sync; }
-    std::uint64_t size_bytes() const;        // current file size: all complete records
+    std::uint64_t size_bytes() const;        // current file size: header + all complete records
+    // Data records currently in the file (found on open, plus appended since,
+    // minus those retired by compaction).
+    std::uint64_t record_count() const;
+    std::uint64_t log_id() const;            // random id fixed at creation (0 for a legacy log)
+    std::uint64_t base_lsn() const;          // LSN of the first data record in the file
+    // LSN the next appended record will get = base_lsn() + record_count().
+    // Together with log_id() this is the log POSITION a snapshot records.
+    std::uint64_t end_lsn() const;
     const WalRecovery& recovery() const { return recovery_; }
     WalStats stats() const;
     // True after a sync failure: every later call throws (see FAILURE HANDLING).
@@ -196,6 +249,9 @@ private:
     WalOptions options_;
     int fd_ = -1;                // open file descriptor (write-only, append mode)
     std::uint64_t size_ = 0;     // file size = end of the last complete record
+    std::uint64_t log_id_ = 0;   // from the LogStart header
+    std::uint64_t base_lsn_ = 0; // LSN of the first data record in the file
+    std::uint64_t records_ = 0;  // data records in the file
     bool failed_ = false;        // set after a sync failure
     WalRecovery recovery_;
     WalStats stats_;
