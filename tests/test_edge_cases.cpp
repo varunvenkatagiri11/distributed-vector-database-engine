@@ -16,6 +16,7 @@
 
 #include "vecdb/distance.h"
 #include "vecdb/exact_index.h"
+#include "vecdb/portable_random.h"  // same random numbers on every platform
 
 using namespace vecdb;
 
@@ -230,7 +231,7 @@ TEST(EdgeTies, LargeTieGroupStraddlingK) {
     ExactIndex index(1);
     std::vector<VectorId> ids(100);
     for (std::size_t i = 0; i < ids.size(); ++i) ids[i] = i * 10;
-    std::shuffle(ids.begin(), ids.end(), std::mt19937(99));
+    vecdb::portable_shuffle(ids.begin(), ids.end(), std::mt19937(99));
     for (VectorId id : ids) index.insert(id, {(id % 20 == 0) ? 1.f : -1.f});  // all dist 1
     auto results = index.search({0.f}, 37);
     ASSERT_EQ(results.size(), 37u);
@@ -301,7 +302,7 @@ TEST(EdgeHeapVsSort, MatchesOriginalPartialSortImplementation) {
     for (Metric metric : kAllMetrics) {
         for (std::size_t dim : {1u, 3u, 17u}) {
             // Coarse integer coordinates -> frequent exact ties.
-            std::uniform_int_distribution<int> coord(-3, 3);
+            vecdb::PortableUniformInt<int> coord(-3, 3);
             auto random_vector = [&] {
                 Vector v(dim);
                 do {
@@ -312,7 +313,7 @@ TEST(EdgeHeapVsSort, MatchesOriginalPartialSortImplementation) {
 
             ExactIndex index(dim, metric);
             std::vector<std::pair<VectorId, Vector>> data;
-            std::uniform_int_distribution<VectorId> id_dist(0, 1'000'000);
+            vecdb::PortableUniformInt<VectorId> id_dist(0, 1'000'000);
             while (data.size() < 200) {
                 const VectorId id = id_dist(rng);
                 if (index.contains(id)) continue;  // keep IDs unique

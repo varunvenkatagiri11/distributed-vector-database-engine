@@ -11,6 +11,7 @@
 
 #include "vecdb/distance.h"
 #include "vecdb/exact_index.h"
+#include "vecdb/portable_random.h"  // same random numbers on every platform
 
 using namespace vecdb;
 
@@ -189,7 +190,7 @@ TEST(ExactSearch, MatchesNaiveOracleOnRandomData) {
     constexpr std::size_t kDim = 16, kCount = 500;
     std::mt19937 rng(12345);
     // Few distinct values -> many exact distance ties, stressing the tie-break.
-    std::uniform_int_distribution<int> coord(-3, 3);
+    vecdb::PortableUniformInt<int> coord(-3, 3);
 
     ExactIndex index(kDim);
     std::vector<std::pair<VectorId, Vector>> stored;
@@ -350,7 +351,7 @@ TEST(HeapTopK, ResultDoesNotDependOnInsertionOrder) {
 TEST(HeapTopK, MatchesFullSortForEveryKAndMetric) {
     constexpr std::size_t kDim = 4, kCount = 60;
     std::mt19937 rng(2026);
-    std::uniform_int_distribution<int> coord(-2, 2);
+    vecdb::PortableUniformInt<int> coord(-2, 2);
     auto random_vector = [&] {
         Vector v(kDim);
         for (auto& x : v) x = static_cast<float>(coord(rng));
@@ -384,7 +385,7 @@ TEST(HeapTopK, MatchesFullSortForEveryKAndMetric) {
 TEST(HeapTopK, MatchesFullSortOnLargerData) {
     constexpr std::size_t kDim = 32, kCount = 3000;
     std::mt19937 rng(7);
-    std::normal_distribution<float> coord(0.f, 1.f);
+    vecdb::PortableNormal<float> coord(0.f, 1.f);
 
     ExactIndex index(kDim);
     std::vector<std::pair<VectorId, Vector>> data;
@@ -408,7 +409,7 @@ TEST(HeapTopK, MatchesFullSortOnLargerData) {
 
 TEST(FullSortBaseline, IdenticalToHeapSearch) {
     std::mt19937 rng(31337);
-    std::uniform_int_distribution<int> coord(-2, 2);  // frequent ties
+    vecdb::PortableUniformInt<int> coord(-2, 2);  // frequent ties
     for (Metric metric : {Metric::L2, Metric::InnerProduct, Metric::Cosine}) {
         ExactIndex index(6, metric);
         for (VectorId id = 0; index.size() < 150; ++id) {

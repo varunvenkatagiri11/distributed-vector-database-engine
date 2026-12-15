@@ -17,6 +17,7 @@
 
 #include "vecdb/exact_index.h"
 #include "vecdb/hnsw_index.h"
+#include "vecdb/portable_random.h"  // same random numbers on every platform
 
 using namespace vecdb;
 
@@ -77,7 +78,7 @@ std::size_t reachable_from_entry(const HNSWIndex& g) {
 
 std::vector<Vector> random_vectors(std::size_t n, std::size_t dim, unsigned seed) {
     std::mt19937 rng(seed);
-    std::normal_distribution<float> coord;
+    vecdb::PortableNormal<float> coord;
     std::vector<Vector> out(n, Vector(dim));
     for (auto& v : out)
         for (auto& x : v) x = coord(rng);
@@ -346,7 +347,7 @@ TEST(NSWInsert, SeparateClustersStayConnected) {
     p.ef_construction = 32;
     HNSWIndex g(p);
     std::mt19937 rng(3);
-    std::normal_distribution<float> jitter(0.f, 1.f);
+    vecdb::PortableNormal<float> jitter(0.f, 1.f);
     for (VectorId id = 0; id < 600; ++id) {
         const float cx = (id % 2 == 0) ? 0.f : 1000.f;
         g.insert_single_layer(id, {cx + jitter(rng), jitter(rng)});

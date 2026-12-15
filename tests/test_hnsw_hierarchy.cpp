@@ -16,6 +16,7 @@
 #include "vecdb/distance.h"
 #include "vecdb/exact_index.h"
 #include "vecdb/hnsw_index.h"
+#include "vecdb/portable_random.h"  // same random numbers on every platform
 
 using namespace vecdb;
 
@@ -23,7 +24,7 @@ namespace {
 
 std::vector<Vector> random_vectors(std::size_t n, std::size_t dim, unsigned seed) {
     std::mt19937 rng(seed);
-    std::normal_distribution<float> coord;
+    vecdb::PortableNormal<float> coord;
     std::vector<Vector> out(n, Vector(dim));
     for (auto& v : out)
         for (auto& x : v) x = coord(rng);

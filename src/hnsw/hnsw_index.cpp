@@ -23,6 +23,7 @@
 //     assume valid inputs and are used on hot paths.
 
 #include "vecdb/hnsw_index.h"
+#include "vecdb/portable_random.h"
 
 #include <algorithm>
 #include <cmath>
@@ -125,6 +126,11 @@ HNSWParams checked(HNSWParams p) {
     if (p.ef_search == 0) {
         throw std::invalid_argument("HNSWIndex: ef_search must be at least 1");
     }
+    // Below 1 the rule would drop links even when no kept neighbor is closer;
+    // NaN would make every comparison false.
+    if (!(p.prune_alpha >= 1.0)) {
+        throw std::invalid_argument("HNSWIndex: prune_alpha must be at least 1");
+    }
     return p;
 }
 
@@ -134,6 +140,10 @@ HNSWIndex::HNSWIndex(HNSWParams params)
     : params_(checked(params)),
       m0_(params_.M0 != 0 ? params_.M0 : 2 * params_.M),
       level_mult_(1.0 / std::log(static_cast<double>(params_.M))),
+      // Inner-product distances can be negative, where scaling by alpha
+      // would flip the comparison's meaning, so the paper's rule is used.
+      alpha_(params_.metric == Metric::InnerProduct ? 1.0f
+                                                    : static_cast<float>(params_.prune_alpha)),
       store_(params_.dim, params_.metric),  // throws if dim == 0
       rng_(params_.seed) {}
 
@@ -142,10 +152,12 @@ HNSWIndex::HNSWIndex(HNSWParams params)
 // =============================================================================
 
 int HNSWIndex::random_level() {
-    // generate_canonical-style draw in [0, 1); 1 - x moves it to (0, 1] so
-    // the logarithm is always finite (ln(0) would be -inf).
-    std::uniform_real_distribution<double> uniform(0.0, 1.0);
-    const double u = 1.0 - uniform(rng_);
+    // Uniform draw in [0, 1); 1 - x moves it to (0, 1] so the logarithm is
+    // always finite (ln(0) would be -inf). uniform01() is used instead of
+    // std::uniform_real_distribution because the latter's output is
+    // implementation-defined: the same seed gave different levels, and so
+    // different graphs, on Linux and macOS (see portable_random.h).
+    const double u = 1.0 - uniform01(rng_);
     const double level = std::floor(-std::log(u) * level_mult_);
     return static_cast<int>(std::min(level, static_cast<double>(params_.max_level)));
 }
@@ -484,10 +496,16 @@ std::vector<NodeId> HNSWIndex::select_neighbors(std::span<const Candidate> candi
         // (Using <= instead would be wrong: a selected copy of the base is
         // exactly as far from every candidate as the base is, so it would
         // "cover" everything.)
+        //
+        // SLACK FACTOR (params_.prune_alpha): the comparison is
+        // alpha * d(c, s) < d(c, base), so s must be CLEARLY closer to c,
+        // not just marginally. With alpha = 1, a link to a far-away cluster
+        // was dropped whenever any local neighbor happened to be a hair
+        // closer to it, and clusters drifted apart (see HNSWParams).
         bool covered = false;
         for (NodeId s : selected) {
             const float d_cs = store_.distance(c.node, s);
-            if (d_cs < c.distance || d_cs == 0.f) {
+            if (alpha_ * d_cs < c.distance || d_cs == 0.f) {
                 covered = true;
                 break;
             }

@@ -17,7 +17,7 @@
 //
 // USAGE
 //   bench_hnsw --base base.f32 --queries queries.f32 --dim 128 --k 10
-//              --M 16 --efc 200 --ef 10,20,50,100,200 [--warmup 20]
+//              --M 16 --efc 200 --ef 10,20,50,100,200 [--alpha 1.2] [--warmup 20]
 //              [--out results_prefix] [--no-exact]
 //
 //   Input files: raw little-endian float32, row-major (NumPy's tofile()).
@@ -57,6 +57,7 @@ namespace {
 struct Options {
     std::string base, queries, out;
     std::size_t dim = 0, k = 10, M = 16, efc = 200, warmup = 20;
+    double alpha = HNSWParams{}.prune_alpha;  // pruning slack (HNSWParams::prune_alpha)
     std::vector<std::size_t> efs{10, 20, 50, 100, 200};
     bool exact = true;  // also time ExactIndex (skip to save time)
 };
@@ -85,6 +86,7 @@ Options parse(int argc, char** argv) {
         else if (flag == "--k") o.k = std::stoull(v);
         else if (flag == "--M") o.M = std::stoull(v);
         else if (flag == "--efc") o.efc = std::stoull(v);
+        else if (flag == "--alpha") o.alpha = std::stod(v);
         else if (flag == "--warmup") o.warmup = std::stoull(v);
         else if (flag == "--ef") o.efs = parse_list(v);
         else throw std::invalid_argument("unknown flag " + flag);
@@ -155,6 +157,7 @@ int main(int argc, char** argv) try {
     p.dim = o.dim;
     p.M = o.M;
     p.ef_construction = o.efc;
+    p.prune_alpha = o.alpha;
     HNSWIndex hnsw(p);
     hnsw.reserve(base.size());  // size known up front, as hnswlib/FAISS require
     const auto t_build = Clock::now();

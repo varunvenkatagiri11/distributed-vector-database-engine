@@ -15,30 +15,30 @@
       "k": 10,
       "queries": 1000,
       "warmup": 10,
-      "build_seconds": 0.0002,
+      "build_seconds": 0.0004,
       "index_bytes": 577280,
       "raw_vector_bytes": 512000,
-      "peak_rss_bytes": 11517952,
+      "peak_rss_bytes": 12156928,
       "heap_vs_fullsort_mismatched_queries": 0,
       "impls": {
         "max_heap": {
-          "p50_us": 63.79,
-          "p95_us": 66.88,
-          "p99_us": 69.92,
-          "mean_us": 64.16,
-          "min_us": 62.21,
-          "max_us": 73.17,
-          "qps": 15585.92,
+          "p50_us": 17.62,
+          "p95_us": 42.79,
+          "p99_us": 47.33,
+          "mean_us": 19.11,
+          "min_us": 14.04,
+          "max_us": 62.54,
+          "qps": 52316.29,
           "query_alloc_bytes": 320
         },
         "full_sort": {
-          "p50_us": 91.38,
-          "p95_us": 96.0,
-          "p99_us": 98.54,
-          "mean_us": 91.89,
-          "min_us": 86.62,
-          "max_us": 101.33,
-          "qps": 10883.01,
+          "p50_us": 49.67,
+          "p95_us": 82.5,
+          "p99_us": 120.29,
+          "mean_us": 51.9,
+          "min_us": 40.12,
+          "max_us": 126.92,
+          "qps": 19268.24,
           "query_alloc_bytes": 16384
         }
       },
@@ -47,12 +47,12 @@
         "heap": {
           "exact_order_match_rate": 1.0,
           "recall_at_10": 1.0,
-          "max_relative_distance_error": 0.0
+          "max_relative_distance_error": 1.072314432803978e-07
         },
         "fullsort": {
           "exact_order_match_rate": 1.0,
           "recall_at_10": 1.0,
-          "max_relative_distance_error": 0.0
+          "max_relative_distance_error": 1.072314432803978e-07
         }
       }
     },
@@ -62,30 +62,30 @@
       "k": 10,
       "queries": 1000,
       "warmup": 10,
-      "build_seconds": 0.0033,
+      "build_seconds": 0.0028,
       "index_bytes": 8970752,
       "raw_vector_bytes": 5120000,
-      "peak_rss_bytes": 30752768,
+      "peak_rss_bytes": 30769152,
       "heap_vs_fullsort_mismatched_queries": 0,
       "impls": {
         "max_heap": {
-          "p50_us": 604.5,
-          "p95_us": 714.58,
-          "p99_us": 1252.79,
-          "mean_us": 633.61,
-          "min_us": 561.38,
-          "max_us": 4057.25,
-          "qps": 1578.26,
+          "p50_us": 138.83,
+          "p95_us": 151.79,
+          "p99_us": 226.71,
+          "mean_us": 146.91,
+          "min_us": 125.79,
+          "max_us": 5060.25,
+          "qps": 6807.05,
           "query_alloc_bytes": 320
         },
         "full_sort": {
-          "p50_us": 1031.92,
-          "p95_us": 1186.71,
-          "p99_us": 1725.67,
-          "mean_us": 1064.36,
-          "min_us": 949.71,
-          "max_us": 4483.17,
-          "qps": 939.54,
+          "p50_us": 573.12,
+          "p95_us": 625.0,
+          "p99_us": 915.29,
+          "mean_us": 587.03,
+          "min_us": 515.88,
+          "max_us": 4019.38,
+          "qps": 1703.49,
           "query_alloc_bytes": 163840
         }
       },
@@ -94,12 +94,12 @@
         "heap": {
           "exact_order_match_rate": 1.0,
           "recall_at_10": 1.0,
-          "max_relative_distance_error": 0.0
+          "max_relative_distance_error": 1.1897812868255642e-07
         },
         "fullsort": {
           "exact_order_match_rate": 1.0,
           "recall_at_10": 1.0,
-          "max_relative_distance_error": 0.0
+          "max_relative_distance_error": 1.1897812868255642e-07
         }
       }
     },
@@ -109,30 +109,30 @@
       "k": 10,
       "queries": 500,
       "warmup": 10,
-      "build_seconds": 0.0284,
+      "build_seconds": 0.0274,
       "index_bytes": 72209408,
       "raw_vector_bytes": 51200000,
-      "peak_rss_bytes": 190005248,
+      "peak_rss_bytes": 191250432,
       "heap_vs_fullsort_mismatched_queries": 0,
       "impls": {
         "max_heap": {
-          "p50_us": 6012.67,
-          "p95_us": 6155.25,
-          "p99_us": 7266.25,
-          "mean_us": 6208.1,
-          "min_us": 5829.5,
-          "max_us": 46882.62,
-          "qps": 161.08,
+          "p50_us": 1323.96,
+          "p95_us": 1387.62,
+          "p99_us": 1486.17,
+          "mean_us": 1332.9,
+          "min_us": 1260.88,
+          "max_us": 1769.38,
+          "qps": 750.25,
           "query_alloc_bytes": 320
         },
         "full_sort": {
-          "p50_us": 11535.33,
-          "p95_us": 11753.54,
-          "p99_us": 14508.08,
-          "mean_us": 11777.19,
-          "min_us": 11163.88,
-          "max_us": 60513.17,
-          "qps": 84.91,
+          "p50_us": 6925.17,
+          "p95_us": 7056.5,
+          "p99_us": 7295.79,
+          "mean_us": 7025.61,
+          "min_us": 6649.96,
+          "max_us": 52541.96,
+          "qps": 142.34,
           "query_alloc_bytes": 1605632
         }
       },
@@ -141,12 +141,12 @@
         "heap": {
           "exact_order_match_rate": 1.0,
           "recall_at_10": 1.0,
-          "max_relative_distance_error": 0.0
+          "max_relative_distance_error": 1.1893595797118905e-07
         },
         "fullsort": {
           "exact_order_match_rate": 1.0,
           "recall_at_10": 1.0,
-          "max_relative_distance_error": 0.0
+          "max_relative_distance_error": 1.1893595797118905e-07
         }
       }
     },
@@ -156,30 +156,30 @@
       "k": 10,
       "queries": 200,
       "warmup": 10,
-      "build_seconds": 0.2695,
+      "build_seconds": 0.2611,
       "index_bytes": 594036736,
       "raw_vector_bytes": 512000000,
-      "peak_rss_bytes": 1052639232,
+      "peak_rss_bytes": 1085718528,
       "heap_vs_fullsort_mismatched_queries": 0,
       "impls": {
         "max_heap": {
-          "p50_us": 60161.25,
-          "p95_us": 70079.58,
-          "p99_us": 81596.79,
-          "mean_us": 61638.09,
-          "min_us": 59825.92,
-          "max_us": 120972.25,
-          "qps": 16.22,
+          "p50_us": 13370.67,
+          "p95_us": 13993.92,
+          "p99_us": 14102.92,
+          "mean_us": 13560.4,
+          "min_us": 13258.17,
+          "max_us": 21385.88,
+          "qps": 73.74,
           "query_alloc_bytes": 320
         },
         "full_sort": {
-          "p50_us": 126686.46,
-          "p95_us": 143035.08,
-          "p99_us": 171984.17,
-          "mean_us": 129290.19,
-          "min_us": 124401.79,
-          "max_us": 209591.17,
-          "qps": 7.73,
+          "p50_us": 80220.62,
+          "p95_us": 81554.33,
+          "p99_us": 82015.67,
+          "mean_us": 80269.3,
+          "min_us": 78316.79,
+          "max_us": 83956.12,
+          "qps": 12.46,
           "query_alloc_bytes": 16007168
         }
       },
@@ -188,12 +188,12 @@
         "heap": {
           "exact_order_match_rate": 1.0,
           "recall_at_10": 1.0,
-          "max_relative_distance_error": 0.0
+          "max_relative_distance_error": 1.1801140686884537e-07
         },
         "fullsort": {
           "exact_order_match_rate": 1.0,
           "recall_at_10": 1.0,
-          "max_relative_distance_error": 0.0
+          "max_relative_distance_error": 1.1801140686884537e-07
         }
       }
     }

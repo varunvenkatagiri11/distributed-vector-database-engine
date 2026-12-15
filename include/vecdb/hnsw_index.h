@@ -158,6 +158,20 @@ struct HNSWParams {
     //   changed later with set_ef_search(), or overridden per query.
     std::size_t ef_search = 50;
 
+    // prune_alpha: HOW AGGRESSIVELY NEIGHBOR LISTS ARE PRUNED. A candidate
+    //   link to c is dropped as redundant when some already-kept neighbor s
+    //   is closer to c than the node itself is, by this factor:
+    //   prune_alpha * d(c, s) < d(c, node). 1.0 is the rule of the original
+    //   HNSW paper. Values above 1 (DiskANN's "robust prune") keep links to
+    //   candidates that are only marginally covered, which preserves the
+    //   long-range links that join separate clusters: with 1.0, two clusters
+    //   far apart disconnected in about half of 300 random builds in our
+    //   tests; with 1.02 or more, in none. Larger values cost recall on
+    //   ordinary data (1.2 lowered recall@10 from 0.981 to 0.967 at
+    //   ef_search 40 on 100K vectors), while 1.05 kept it at 0.985. Ignored
+    //   for Metric::InnerProduct, whose distances can be negative. Must be >= 1.
+    double prune_alpha = 1.05;
+
     // Seed for the level generator, so the same inserts always build the
     // same graph (reproducible tests and benchmarks).
     std::uint64_t seed = 42;
@@ -580,6 +594,7 @@ private:
     HNSWParams params_;
     std::size_t m0_;                      // resolved layer-0 limit (M0 or 2 * M)
     double level_mult_;                   // mL = 1 / ln(M)
+    float alpha_;                         // pruning slack actually used (1 for inner product)
     VectorStore store_;                   // vectors + VectorId <-> NodeId
     std::vector<Node> nodes_;             // indexed by NodeId
     std::optional<NodeId> entry_point_;   // unset iff empty

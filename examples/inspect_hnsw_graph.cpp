@@ -21,6 +21,7 @@
 
 #include "vecdb/exact_index.h"
 #include "vecdb/hnsw_index.h"
+#include "vecdb/portable_random.h"  // same random numbers on every platform
 
 using namespace vecdb;
 
@@ -117,7 +118,7 @@ int main() {
     big.M = 16;
     HNSWIndex h(big);
     std::mt19937 rng(1);
-    std::normal_distribution<float> coord;
+    vecdb::PortableNormal<float> coord;
     for (VectorId id = 0; id < 10'000; ++id) {
         Vector v(big.dim);
         for (auto& x : v) x = coord(rng);
@@ -140,7 +141,7 @@ int main() {
     HNSWIndex nsw(np);
     ExactIndex exact(kDim);
     std::mt19937 drng(2026);
-    std::normal_distribution<float> dc;
+    vecdb::PortableNormal<float> dc;
     std::vector<Vector> data(kN, Vector(kDim));
     for (VectorId id = 0; id < kN; ++id) {
         for (auto& x : data[id]) x = dc(drng);

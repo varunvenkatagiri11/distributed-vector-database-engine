@@ -3,6 +3,9 @@
 A distributed approximate-nearest-neighbor (ANN) vector database written in C++20, using
 HNSW indexes sharded across storage nodes and orchestrated by a coordinator.
 
+Why things are built this way, how data flows, and every bug found so far:
+see [DESIGN_CHOICES.md](DESIGN_CHOICES.md).
+
 ## Layout
 
 | Path | Purpose |

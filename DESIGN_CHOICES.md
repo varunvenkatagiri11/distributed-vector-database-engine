@@ -1,0 +1,226 @@
+# Design choices
+
+This document explains **why** the engine is built the way it is: which alternatives were considered, how data flows through the system, and which bugs were found along the way and how they were fixed. The code comments explain *what* each piece does; this file explains *why this and not something else*.
+
+It is updated as the project grows. Newest bugs are added at the end of the bug log.
+
+---
+
+## 1. What the system is
+
+A distributed vector database: it stores high-dimensional vectors (for example, text or image embeddings) and answers "which stored vectors are most similar to this query?" quickly, even for millions of vectors.
+
+| Layer | Status | Where |
+|---|---|---|
+| Distance functions | done | `src/core/distance.cpp` |
+| Vector storage | done | `src/storage/vector_store.cpp` |
+| Exact (brute-force) search | done | `src/core/exact_index.cpp` |
+| HNSW approximate search | done | `src/hnsw/hnsw_index.cpp` |
+| Write-ahead log | writes only, no replay yet | `src/storage/wal.cpp` |
+| Thread pool | done, not wired in yet | `src/concurrency/thread_pool.cpp` |
+| Storage node / coordinator servers | placeholders | `src/node/`, `src/coordinator/` |
+| Network API | defined, not compiled yet | `proto/vecdb.proto` |
+| Python client | API defined, stubs | `python/vecdb/` |
+
+---
+
+## 2. How data flows
+
+### Insert (one vector into an HNSW index)
+
+```
+caller ──insert(id, vector)──► HNSWIndex
+                                 │
+                                 ├─ 1. VectorStore::validate: right dimension? finite? not zero (cosine)? new ID?
+                                 │      (fails here → exception, index untouched, random generator untouched)
+                                 ├─ 2. random_level(): which layers the node joins (most nodes: layer 0 only)
+                                 ├─ 3. greedy descent from the entry point through layers above that level
+                                 ├─ 4. on each layer the node joins: beam search (ef_construction wide),
+                                 │      pick up to M diverse neighbors (select_neighbors)
+                                 ├─ 5. store the vector (VectorStore) and create the node
+                                 └─ 6. link both ways; if a neighbor's list overflows, prune it (link_and_prune)
+```
+
+### Search (k nearest neighbors of a query)
+
+```
+query ──► validate ──► greedy descent: top layer → layer 1 (one best node per layer, a few hops each)
+                   ──► beam search on layer 0, ef_search wide:
+                         candidate min-heap (closest unexplored next) + result max-heap (worst kept on top)
+                   ──► rank by (distance, ID), return the best k
+```
+
+### Planned distributed flow
+
+```
+client ──► coordinator ──► fan out to every shard (storage nodes, in parallel)
+                       ◄── each returns its local top-k
+           coordinator merges into a global top-k (same bounded max-heap idea as ExactIndex)
+```
+Writes go to the node that owns the vector's shard, which appends to its write-ahead log before applying the change.
+
+---
+
+## 3. Design choices
+
+### Language, build, tests
+
+| Choice | Over | Why |
+|---|---|---|
+| C++20 | C++17, Rust | `std::span` gives zero-copy vector views; C++ is the language of the reference libraries (hnswlib, FAISS), so comparisons are like for like. |
+| CMake + GoogleTest fetched at configure time | system-installed GoogleTest | Nothing to install; the pinned version (1.15.2) gives the same results on every machine and in CI. |
+| One library (`vecdb_core`) linked by every program | compiling sources into each program | Each file compiles once; programs and tests share exactly the same code. |
+| AddressSanitizer + UBSan build option and CI job | only normal builds | Memory bugs in C++ often don't crash; the sanitizers turn them into test failures. |
+
+### Distances
+
+| Choice | Over | Why |
+|---|---|---|
+| **Squared** L2 | true Euclidean distance | The square root is slow and never changes which vector is closest. |
+| Every metric expressed as "smaller = closer" (inner product is negated, cosine is 1 − similarity) | metric-specific ranking code | All ranking code (heaps, sorting, pruning) is written once. |
+| `VectorView` (`std::span<const float>`) arguments | `const std::vector<float>&` | Lets search measure vectors straight inside the contiguous storage, with no copy. |
+| 16 parallel float lanes, flushed into a `double` every 16 terms (`blocked_sum`) | one `double` running sum (the first version) | A single running sum is one long chain the compiler may not reorder, so it can't use SIMD. The lanes made distances **6.5× faster at 128-d**, with results within ~1e-7 of the all-double sum. |
+| All-double fallback when a sum is below 1e-20 | always float lanes | Float products of tiny numbers underflow to 0 (see bug 7). |
+| Check dimensions in distance functions, but finiteness once at insert/query time | checking every value on every distance call | Distance calls are the hot loop; validating once at the boundary is enough. |
+
+### Storage (`VectorStore`)
+
+| Choice | Over | Why |
+|---|---|---|
+| One contiguous `std::vector<float>` for all vectors | `std::vector<std::vector<float>>` | One allocation instead of one per vector, sequential memory for fast scans, no per-vector header overhead. |
+| Caller IDs are any `uint64_t`, mapped with a hash map | requiring dense IDs 0..n-1 | Real IDs (document IDs, database keys) are sparse; the hash map gives O(1) lookup. |
+| Internal row numbers (`NodeId`, 32-bit) used inside the graph | storing 64-bit IDs in adjacency lists | Halves the memory of every link; translated back to caller IDs only in results. |
+| Strong exception guarantee: validate, then do everything that can fail (allocate), then commit with operations that cannot fail | simpler insert code | A failed insert (bad vector, out of memory) leaves the index exactly as it was. |
+| Shared by `ExactIndex` and `HNSWIndex` | separate storage per index | Both accept exactly the same inputs and use the same distance code, so exact search is a fair ground truth for HNSW. |
+| `reserve(n)` | growing only by doubling | Doubling can leave up to 2× spare capacity; reserving when the size is known cut memory from 10.8 to 7.3 MiB at 10K vectors. |
+
+### Exact search (`ExactIndex`)
+
+| Choice | Over | Why |
+|---|---|---|
+| Bounded max-heap of size k | sorting all n scores | O(n log k) time and O(k) memory instead of O(n log n) and O(n); measured **6× faster at 1M vectors**. The full-sort version is kept (`search_full_sort`) as a benchmark baseline. |
+| Ties broken by smaller ID | insertion order | Results depend only on the data, never on the order vectors were inserted, so tests and benchmarks are reproducible. |
+
+### Why HNSW for approximate search
+
+| Option | Why not chosen (for now) |
+|---|---|
+| IVF (clustering + scanning a few clusters) | Needs a training step and periodic rebuilding as data changes; HNSW supports incremental inserts naturally. |
+| Product quantization | Compresses vectors at the cost of accuracy; a later memory optimization, not a first index. |
+| LSH (hashing) | Usually needs far more memory for the same recall. |
+| **HNSW** | Best recall/speed trade-off in public benchmarks, incremental inserts, no training. |
+
+### HNSW internals
+
+| Choice | Over | Why |
+|---|---|---|
+| Levels drawn as floor(−ln U · 1/ln M), capped at 16 | fixed layer assignment | The paper's distribution: each layer has ~1/M of the nodes below it, giving O(log n) search. The cap only guards against freak random draws. |
+| Neighbor selection **heuristic** (paper's Algorithm 4: skip a candidate that a kept neighbor already "covers") | simply keeping the M closest | Keeps links pointing in different directions, which keeps clusters reachable from each other. |
+| **Keep pruned connections**: refill lists to capacity with the best discarded candidates (`fill_to`) | short, heuristic-only lists | Short lists stranded nodes with no incoming link (bug 3). |
+| Per-layer **in-degree tracking**, and pruning never removes a node's last incoming link if another link can go | no tracking | A node nobody links to can never be found (bug 3). |
+| `prune_alpha` = 1.05: a candidate counts as covered only if a kept neighbor is **clearly** closer (DiskANN's "robust prune") | the paper's strict rule (alpha = 1) | With alpha = 1, far-apart clusters disconnected in about half of random builds (bug 9). Tested 1.02–1.4: anything ≥ 1.02 fixed it; 1.2 cost recall; 1.05 slightly *raised* recall. |
+| Exact duplicates: one copy covers the others; ties refilled newest-first | treating copies like any other candidate | Groups of identical vectors walled themselves off (bug 6). |
+| Layer-0 limit M0 = 2·M | same limit on every layer | Layer 0 holds every node and does most of the work; the paper recommends 2·M. |
+| Visited set with an "epoch" counter | clearing a `std::vector<bool>` or using `unordered_set` per search | Starting a new search is O(1) (bump the epoch) instead of O(n) or a hash-set allocation. |
+| Candidate **min-heap** + result **max-heap** capped at ef | a sorted list | The two standard heaps of best-first search: next node to expand is the closest; the worst kept result is evicted in O(log ef). |
+| `ef` raised to `k` when smaller | returning fewer than k results | A heap smaller than k could never return k results. |
+| (distance, NodeId) ranking everywhere | distance only | Every build and search is deterministic. |
+| Defaults M = 16, ef_construction = 200, ef_search = 50 | — | Common defaults; benchmarks (`benchmarks/results/`) show what changing each one costs. |
+| `set_ef_search()` on a finished index | rebuilding to change recall | ef_search only affects queries, so it can change at any time; M and ef_construction shape the graph and are fixed at build time. |
+
+### Randomness and reproducibility
+
+| Choice | Over | Why |
+|---|---|---|
+| Seeded generators everywhere (index levels, test data, benchmarks) | unseeded randomness | Every failure reproduces exactly. |
+| Our own distributions (`portable_random.h`) | `std::normal_distribution`, `std::uniform_real_distribution`, `std::shuffle` | The standard fixes the random *engines* but not the *distributions*; Linux and macOS produced different numbers from the same seed (bug 9). Verified: the demo's full graph output is byte-for-byte identical on macOS and Linux. |
+
+### Benchmarking
+
+| Choice | Over | Why |
+|---|---|---|
+| Ground truth computed independently in NumPy | checking our results with our own code | A bug in our distance code would otherwise check itself. |
+| Memory measured by replacing `operator new`/`delete` | estimating from sizes | Real numbers, including allocator overhead. |
+| Single thread, same parameters for hnswlib and FAISS | each library's defaults | A like-for-like comparison. |
+| Two datasets: "embedding-like" (low intrinsic dimension) and pure Gaussian | one dataset | Real embeddings are structured; Gaussian data is the worst case. Both are reported. |
+
+### Durability, concurrency, network (planned parts)
+
+| Choice | Over | Why |
+|---|---|---|
+| Append-only binary write-ahead log with fixed op codes | writing the index to disk on every change | Appending is fast; replaying the log rebuilds the index after a crash. |
+| Fixed thread pool | a thread per request | Creating threads is slow and oversubscribes the CPU. |
+| gRPC + protobuf | REST/JSON | Binary, typed, generated clients for C++ and Python from one file. |
+| Coordinator fans out searches and merges per-shard top-k | routing a query to one node | Each shard only knows its own vectors; the global top-k is the best of the local top-ks. |
+
+---
+
+## 4. Bug log
+
+Each entry: what went wrong, how we found it, the cause, and the fix.
+
+### 1. GitHub login could not be saved
+- **Symptom:** `gh auth login` succeeded in the browser but printed `mkdir ~/.config/gh: permission denied`.
+- **Found by:** the login output.
+- **Cause:** `~/.config` was owned by `root` (left by an installer run with `sudo`).
+- **Fix:** `sudo chown -R <user>:staff ~/.config`, then log in again.
+
+### 2. `f({}, {})` stopped compiling
+- **Symptom:** distance tests failed to compile after span overloads were added.
+- **Found by:** the compiler (ambiguous overload).
+- **Cause:** `{}` can become an empty `Vector` or an empty `VectorView`.
+- **Fix:** tests write `Vector{}` explicitly.
+
+### 3. Nodes stranded with no incoming link (single-layer NSW)
+- **Symptom:** 3,997 of 4,000 nodes reachable from the entry point.
+- **Found by:** a reachability test (breadth-first search from the entry point).
+- **Cause:** the heuristic left lists short; when pruning dropped a node's only incoming link, nothing pointed to it any more.
+- **Fix:** refill pruned lists to capacity (keep pruned connections), track in-degree per layer, and never remove a node's last incoming link if another link can go instead.
+
+### 4. Test threshold mistakes (not engine bugs)
+- An "isolated node" check failed on layers holding a single node (the entry point alone), which is isolated by definition. Fixed the test.
+- A memory test expected 3× growth from M = 4 to M = 32; the real figure is 2.4× because each node has a fixed overhead. Fixed the threshold.
+- `EXPECT_FLOAT_EQ(…, 0.2f * 0.2f)` compared float rounding exactly; changed to `EXPECT_NEAR`.
+
+### 5. Inner product leaves some vectors unreachable (limitation, not fixed)
+- **Symptom:** with the inner-product metric, up to ~12% of nodes unreachable in low dimensions.
+- **Found by:** the comprehensive correctness tests.
+- **Cause:** inner product is not a true distance (a vector is not even closest to itself), so the geometric pruning rule doesn't hold. Short vectors are never kept as anyone's neighbor. hnswlib has the same behavior.
+- **Fix:** documented in `types.h`; tests check what *is* guaranteed (valid structure, ≥ 0.97 recall). Recommended alternative: normalize vectors and use cosine.
+
+### 6. Exact duplicate vectors walled themselves off
+- **Symptom:** with 50 identical copies of each of 20 vectors, only 50 of 1,000 nodes were reachable.
+- **Found by:** `HNSWCorrectnessHardData.ManyExactDuplicateVectors`.
+- **Cause:** a copy of a node is at distance 0, so the "covered" rule (`d(c, s) < d(c, node)`) could never drop it; every list filled up with copies of itself. A first fix (`<=`) overshot: a kept copy then "covered" every other candidate. Refilling lists oldest-copy-first then made all lists point at the same old copies, so new copies got no incoming links.
+- **Fix:** a candidate is also covered when it is an exact copy (`d = 0`) of a kept neighbor, and equal-distance ties are refilled newest-first so copies form a chain. All 1,000 nodes reachable.
+
+### 7. Tiny vectors looked like zero vectors after the SIMD speed-up
+- **Symptom:** a cosine test rejected a vector made of the smallest positive float as "zero".
+- **Found by:** `EdgeCosineZero.TinyNonZeroVectorIsAccepted`, written earlier for exactly this case.
+- **Cause:** the new float lanes square tiny numbers in float, which underflows to 0.
+- **Fix:** sums below 1e-20 are recomputed entirely in double; the leftover tail is always added in double.
+
+### 8. Benchmark microbenchmark measured 0 ns (tooling)
+- **Symptom:** a timing loop reported 0.0 ns per distance.
+- **Cause:** the compiler saw the same inputs every iteration and removed the repeated calls.
+- **Fix:** call through a `volatile` function pointer so each call must happen.
+
+### 9. CI failed on Linux but passed on macOS (two bugs at once)
+- **Symptom:** GitHub CI failed `NSWInsert.SeparateClustersStayConnected` on Ubuntu (495 of 600 nodes reachable); it passed on the Mac. The macOS CI job showed "cancelled" only because the Ubuntu job failed first.
+- **Found by:** GitHub Actions logs (`gh run view --log-failed`).
+- **Cause A, non-portable randomness:** `std::normal_distribution` and `std::uniform_real_distribution` are implemented differently by libstdc++ (Linux) and libc++ (macOS). The same seed gave different test data and different HNSW levels, so CI tested different graphs.
+- **Cause B, a real connectivity bug:** re-running the test with 300 seeds showed two far-apart clusters disconnected in **more than half** of builds, even at M = 8; the Mac's seed had simply been lucky. The pruning rule dropped the only long link between clusters whenever any local neighbor was even marginally closer.
+- **Fix A:** `include/vecdb/portable_random.h` computes uniform, normal, integer and shuffle values from the engine's raw (standardized) output with fixed formulas. Verified in an Ubuntu 24.04 container with GCC 13: all tests pass, and the demo's full graph output is byte-for-byte identical to macOS.
+- **Fix B:** `prune_alpha` = 1.05 (DiskANN's robust prune). 0 of 300 seeds disconnect at M = 4, 6 and 8; recall slightly improved.
+- **Side finding:** with the new seeds, small M (6–8) in 24 dimensions occasionally strands ~2 nodes (about 1 build in 4 at M = 6, upper layers; 1 in 60 at M = 8). M = 12 never did in 60 builds. Documented as a known HNSW limitation (shared by hnswlib); tests require full reachability at M ≥ 12 and at most 1% unreachable below.
+- **CI improvements:** `fail-fast: false` so every OS reports its own result; tests run 4 at a time (the sanitizer job took 21 minutes running one at a time).
+
+---
+
+## 5. Known limitations and next steps
+
+- Inner product: reachability not guaranteed (bug 5).
+- Small M (≤ 8) in high dimensions: rare unreachable nodes (bug 9 side finding). Use M ≥ 12.
+- No deletes in HNSW yet; the write-ahead log has no replay yet.
+- FAISS still builds ~1.5–2× faster and searches somewhat faster at equal recall; it uses hand-tuned SIMD kernels.
+- Next: concurrency (thread-safe inserts and searches), persistence (WAL replay, snapshots), the gRPC servers, sharding.
