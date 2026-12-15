@@ -10,6 +10,8 @@
 
 #include "vecdb/durable_index.h"
 
+#include "vecdb/fault_injection.h"  // crash points for crash-recovery tests
+
 #include <chrono>
 #include <cstring>
 #include <filesystem>
@@ -223,6 +225,8 @@ CheckpointResult DurableHNSWIndex::checkpoint_locked() {
     // (unless SyncMode::None) durable. If it had thrown, we would never get
     // here and the log would keep everything.
 
+    fault::crash_point("checkpoint.after_snapshot");  // durable snapshot, log not compacted
+
     // ---- 2. Only now retire the log records it covers -------------------------------------
     result.compaction = wal_.compact(result.snapshot.wal_lsn);
     return result;
@@ -254,6 +258,7 @@ void DurableHNSWIndex::insert(VectorId id, const Vector& v) {
     // 2. LOG: durable before return (per WalOptions). Throws
     //    std::runtime_error on an I/O error; the index is untouched.
     wal_.append_insert(id, v);
+    fault::crash_point("insert.after_log");  // logged, not applied, not acknowledged
 
     // 3. APPLY: validation passed, so only an allocation failure can throw.
     try {

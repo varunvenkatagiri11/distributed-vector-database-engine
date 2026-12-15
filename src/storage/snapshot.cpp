@@ -27,6 +27,7 @@
 #include <limits>
 #include <stdexcept>
 
+#include "vecdb/fault_injection.h"  // crash points for crash-recovery tests
 #include "vecdb/serialization.h"  // crc32
 
 namespace vecdb {
@@ -233,8 +234,14 @@ SnapshotInfo write_snapshot(const std::string& path, const HNSWParams& params, c
             put(w.buffer(), store.id_at(r), 8);
             for (float x : store.row(r)) put(w.buffer(), std::bit_cast<std::uint32_t>(x), 4);
             w.maybe_flush();
+            // Crash-recovery tests: crash with the temp file half written.
+            if (r == store.size() / 2 && fault::triggered("snapshot.torn_write")) {
+                w.flush();
+                fault::crash();
+            }
         }
         w.finish();
+        fault::crash_point("snapshot.before_sync");  // temp file complete, not synced
 
         // ---- 2. Its contents must be on disk BEFORE the rename publishes it -----
         // Otherwise a power loss could leave the new name pointing at a file
@@ -246,7 +253,9 @@ SnapshotInfo write_snapshot(const std::string& path, const HNSWParams& params, c
         if (::close(fd) != 0) throw io_error("cannot close", tmp, errno);
 
         // ---- 4. Atomically replace the old snapshot ------------------------------
+        fault::crash_point("snapshot.before_rename");  // temp synced, old snapshot still in place
         if (std::rename(tmp.c_str(), path.c_str()) != 0) throw io_error("cannot rename into place", path, errno);
+        fault::crash_point("snapshot.after_rename");   // new snapshot in place, directory not synced
     } catch (...) {
         if (fd_open) ::close(fd);
         ::unlink(tmp.c_str());  // the old snapshot (if any) is untouched

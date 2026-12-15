@@ -88,6 +88,7 @@ add_library(vecdb_core
   src/hnsw/hnsw_index.cpp
   src/storage/vector_store.cpp
   src/storage/durable_index.cpp
+  src/storage/fault_injection.cpp
   src/storage/file_sync.cpp
   src/storage/serialization.cpp
   src/storage/snapshot.cpp
@@ -135,6 +136,7 @@ if(VECDB_BUILD_TESTS)
     tests/test_durable_index.cpp
     tests/test_snapshot.cpp
     tests/test_checkpoint.cpp
+    tests/test_crash_recovery.cpp
     tests/test_vector_store.cpp
   )
   target_link_libraries(vecdb_tests PRIVATE vecdb_core GTest::gtest_main)

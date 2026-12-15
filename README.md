@@ -50,6 +50,21 @@ cmake --build build-tsan --target vecdb_tests --parallel
 ctest --test-dir build-tsan --output-on-failure -R "Concurren|Thread|Parallel"
 ```
 
+## Crash recovery testing
+
+[test_crash_recovery.cpp](tests/test_crash_recovery.cpp) kills the database
+at every step of an insert, a snapshot and a log compaction, using named
+crash points in the storage code ([fault_injection.h](include/vecdb/fault_injection.h)),
+then restarts it and checks every acknowledged vector came back bit for bit.
+It also covers torn and zero-filled log tails (what a power loss leaves) and
+flips every bit of a log to check corruption is always refused, never
+silently trimmed. [DESIGN_CHOICES.md](DESIGN_CHOICES.md) lists each failure
+and what recovery does about it. To run just these tests:
+
+```bash
+./build/vecdb_tests --gtest_filter='*Crash*:IncompleteRecords*:ChecksumValidation*'
+```
+
 ## Durable inserts
 
 `DurableHNSWIndex` logs every insert to a write-ahead log on disk before
@@ -155,6 +170,7 @@ pip install -e python
 - [x] Durable write-ahead log (fsync, crash recovery) and durable HNSW inserts with startup replay
 - [x] Snapshots (configuration, vectors, WAL position; atomic write) and snapshot + log-tail recovery
 - [x] Checkpoints: WAL compaction after each snapshot, so the log stays bounded
+- [x] Crash recovery and corruption testing (named crash points, power-loss tails, every-bit-flip)
 - [ ] Graph edges in snapshots (fast restart), deletes
 - [ ] gRPC servers for node and coordinator
 - [ ] Sharding, replication, and fan-out search

@@ -40,7 +40,17 @@
 //     * torn tail      the last record was cut short by a crash: it was never
 //                      acknowledged, so it is trimmed off (the file is
 //                      truncated to the last complete record) and appends
-//                      continue from there;
+//                      continue from there. Before trimming, the log checks
+//                      the "cut short" record isn't a damaged length field
+//                      instead (a complete record follows it, or it is
+//                      complete under its real length); that is corruption;
+//     * zero-filled tail  what a POWER LOSS can leave on Linux file systems:
+//                      the file kept its new size, but the end of the
+//                      unfinished append reads as zeros. Also never
+//                      acknowledged, so it is trimmed like a torn tail.
+//                      (Recognized only when the zeros run to the end of the
+//                      file and cover the last record's checksum; see
+//                      is_zero_filled_tail in wal.cpp.)
 //     * corruption     a damaged record in the middle: the constructor throws.
 //                      Appending after it would bury valid records behind
 //                      unreadable bytes, and silently dropping everything
@@ -124,6 +134,7 @@ struct WalOptions {
 struct WalRecovery {
     bool created = false;               // the file did not exist and was created
     bool legacy = false;                // an old log without a LogStart header
+    bool zero_filled_tail = false;      // the torn tail was zeros (typical after a power loss)
     std::uint64_t log_id = 0;           // the log's id (0 for a legacy log)
     std::uint64_t base_lsn = 0;         // LSN of the first data record in the file
     std::size_t records = 0;            // complete DATA records found in the existing file

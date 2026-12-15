@@ -36,12 +36,15 @@
 #include <cstdio>  // std::rename
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <random>
 #include <stdexcept>
 #include <utility>
 #include <vector>
 
-#include "vecdb/file_sync.h"  // sync_fd, sync_parent_directory
+#include "vecdb/fault_injection.h"  // crash points for crash-recovery tests
+#include "vecdb/file_sync.h"        // sync_fd, sync_parent_directory
 
 namespace vecdb {
 
@@ -65,6 +68,104 @@ int write_all(int fd, std::span<const std::uint8_t> bytes, std::size_t& written)
         written += static_cast<std::size_t>(n);
     }
     return 0;
+}
+
+// True if the damage at `bad` (the first byte that isn't a valid record) is
+// the zero-filled end a POWER LOSS leaves behind, rather than real damage.
+//
+// WHY: after a power loss, some file systems (ext4 and XFS on Linux, for
+// example) bring a file back with its new SIZE but without all of the data
+// that was being written: the missing part reads as zeros. Those bytes come
+// from an append whose sync never completed, so it was never acknowledged.
+// Refusing to start over them (as before, bug 15) turned an ordinary power
+// cut into a database that won't open.
+//
+// Two shapes count as that, and nothing else:
+//   1. everything from `bad` to the end of the file is zero (the whole
+//      unfinished append was lost); or
+//   2. `bad` starts a record whose header is intact, and everything from
+//      that record's CHECKSUM field to the end of the file is zero (the
+//      start of the append reached the disk, its end didn't).
+// A damaged record that was acknowledged can't look like either without
+// its checksum and everything after it turning to zeros, which is not how
+// bit rot or a flipped bit looks; those still refuse to open.
+bool is_zero_filled_tail(const std::string& path, std::uint64_t bad) {
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    if (!in) return false;
+    const auto size = static_cast<std::uint64_t>(in.tellg());
+
+    // Returns true if bytes [from, size) are all zero.
+    auto zero_from = [&](std::uint64_t from) {
+        in.clear();
+        if (!in.seekg(static_cast<std::streamoff>(from))) return false;
+        char buf[64 * 1024];
+        while (in) {
+            in.read(buf, sizeof buf);
+            for (std::streamsize i = 0; i < in.gcount(); ++i)
+                if (buf[i] != 0) return false;
+        }
+        return true;
+    };
+    if (zero_from(bad)) return true;  // shape 1
+
+    // Shape 2: read the header at `bad`; it must be a real record header.
+    std::uint8_t h[kRecordHeaderSize];
+    in.clear();
+    if (!in.seekg(static_cast<std::streamoff>(bad)) || !in.read(reinterpret_cast<char*>(h), sizeof h)) return false;
+    auto le = [&](int at, int n) {
+        std::uint64_t v = 0;
+        for (int i = n - 1; i >= 0; --i) v = (v << 8) | h[at + i];
+        return v;
+    };
+    const std::uint64_t payload = le(8, 4);
+    if (le(0, 4) != kRecordMagic || payload > kMaxPayloadSize) return false;
+    const std::uint64_t checksum_at = bad + kRecordHeaderSize + payload;
+    return checksum_at < size && zero_from(checksum_at);
+}
+
+// Returns why an apparently TORN tail (a record at `start` that seems cut
+// short) is really DAMAGE, or "" if it is a genuine torn tail.
+//
+// WHY (bug 16): the decoder calls a record "cut short" when its length
+// field says it needs more bytes than the file has left. A crash mid-append
+// produces exactly that, and the fix is to trim the tail. But a single
+// flipped bit in a length field produces it too, and trimming then deletes
+// every record after the damaged one: a flipped bit in the log header's
+// length once made recovery erase the whole log. Two checks tell them apart:
+//   1. a crash cuts off the END of the file, so nothing complete can follow
+//      the torn record. If a complete, checksum-valid record starts anywhere
+//      after `start`, the length field is damaged;
+//   2. if the "cut short" record is the last one, re-read it with the length
+//      the file actually has room for. If its checksum then matches (odds of
+//      that by chance: 1 in 2^32), the record is complete and only its
+//      length field is damaged.
+// A crash can't produce either, so neither ever rejects a real torn tail.
+std::string damaged_tail_reason(const std::string& path, std::uint64_t start) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in.seekg(static_cast<std::streamoff>(start))) return "";
+    const std::vector<std::uint8_t> tail{std::istreambuf_iterator<char>(in), {}};
+    const std::span<const std::uint8_t> t(tail);
+
+    // ---- Check 1: a complete record after the "torn" one -------------------------
+    for (std::size_t i = 1; i + kRecordHeaderSize + kRecordChecksumSize <= t.size(); ++i) {
+        if (t[i] != (kRecordMagic & 0xFF)) continue;  // quick filter before a full decode
+        if (decode_record(t.subspan(i)).status == DecodeStatus::Ok) {
+            return "record at byte " + std::to_string(start) + " looks cut short, but a complete record follows at byte " +
+                   std::to_string(start + i) + " (damaged length field, not a crash)";
+        }
+    }
+    // ---- Check 2: the last record is complete under its real length ----------------
+    if (t.size() >= kRecordHeaderSize + kRecordChecksumSize) {
+        std::vector<std::uint8_t> fixed(tail.begin(), tail.end() - kRecordChecksumSize);
+        const auto real_len = static_cast<std::uint32_t>(fixed.size() - kRecordHeaderSize);
+        for (int b = 0; b < 4; ++b) fixed[8 + b] = static_cast<std::uint8_t>(real_len >> (8 * b));  // length field
+        std::uint32_t stored = 0;
+        for (int b = 3; b >= 0; --b) stored = (stored << 8) | tail[tail.size() - 4 + b];
+        if (crc32(fixed) == stored) {
+            return "record at byte " + std::to_string(start) + " is complete, but its length field is damaged";
+        }
+    }
+    return "";
 }
 
 // A random, non-zero 64-bit log id (0 is reserved for legacy logs).
@@ -143,6 +244,17 @@ WriteAheadLog::WriteAheadLog(std::string path, WalOptions options)
         if (!recovery_.created) {
             // ---- 4. Existing file: check every record (under the lock) ---------
             ReadResult existing = read_records(path_);
+            if (!existing.error.empty() && is_zero_filled_tail(path_, existing.valid_bytes)) {
+                // Zero-filled end after a power loss: never acknowledged, trim it
+                // like any torn tail (see is_zero_filled_tail).
+                existing.error.clear();
+                existing.truncated_tail = true;
+                recovery_.zero_filled_tail = true;
+            }
+            if (existing.truncated_tail) {
+                // Make sure the "torn tail" isn't a damaged length field (bug 16).
+                existing.error = damaged_tail_reason(path_, existing.valid_bytes);
+            }
             if (!existing.error.empty()) {
                 throw std::runtime_error("WriteAheadLog: " + path_ + " is corrupt (" + existing.error +
                                          "); refusing to open it");
@@ -249,6 +361,13 @@ void WriteAheadLog::sync() {
 void WriteAheadLog::write_locked(std::span<const std::uint8_t> bytes, std::uint64_t record_count) {
     check_usable();
 
+    // Crash-recovery tests: crash with only part of this append on disk.
+    if (fault::triggered("wal.torn_write")) {
+        std::size_t ignored = 0;
+        write_all(fd_, bytes.first(bytes.size() / 2), ignored);
+        fault::crash();
+    }
+
     // ---- Write all bytes -------------------------------------------------------
     std::size_t done = 0;
     if (const int err = write_all(fd_, bytes, done)) {
@@ -267,11 +386,13 @@ void WriteAheadLog::write_locked(std::span<const std::uint8_t> bytes, std::uint6
     }
     size_ += bytes.size();
     records_ += record_count;
+    fault::crash_point("wal.after_write");  // in the file, not synced, not acknowledged
 
     // ---- Make it durable ----------------------------------------------------------
     // Throws (and marks the log failed) if the sync fails; the records are
     // then in the file but were never acknowledged.
     if (options_.sync != SyncMode::None) sync_locked(options_.sync);
+    fault::crash_point("wal.after_sync");  // durable, but the caller hasn't heard yet
 
     stats_.appends += 1;
     stats_.records += record_count;
@@ -337,11 +458,16 @@ CompactionResult WriteAheadLog::compact(std::uint64_t keep_from) {
         // moment where the path names an unlocked log another writer could open.
         if (::flock(tfd, LOCK_EX | LOCK_NB) != 0) throw sys_error("cannot lock", tmp, errno);
         std::size_t written = 0;
+        if (fault::triggered("compact.torn_write")) {  // crash-recovery tests: half-written new log
+            write_all(tfd, std::span<const std::uint8_t>(bytes).first(bytes.size() / 2), written);
+            fault::crash();
+        }
         if (const int err = write_all(tfd, bytes, written)) throw sys_error("write failed for", tmp, err);
         // The new log must be on disk BEFORE it replaces the old one.
         if (const int err = sync_fd(tfd, options_.sync == SyncMode::None ? SyncMode::None : SyncMode::Full)) {
             throw sys_error("cannot sync", tmp, err);
         }
+        fault::crash_point("compact.before_rename");  // new log complete + synced, old log still in place
         // ---- 3. Atomically replace the old log ------------------------------------
         if (std::rename(tmp.c_str(), path_.c_str()) != 0) throw sys_error("cannot rename over", path_, errno);
     } catch (...) {
@@ -359,6 +485,7 @@ CompactionResult WriteAheadLog::compact(std::uint64_t keep_from) {
     base_lsn_ = keep_from;
     records_ = current.records.size() - drop;
     stats_.compactions += 1;
+    fault::crash_point("compact.after_rename");  // new log in place, directory not yet synced
 
     // ---- 5. Make the rename durable ------------------------------------------------
     // If this fails, a power loss could bring the OLD log back while new

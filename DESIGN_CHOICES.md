@@ -21,6 +21,7 @@ A distributed vector database: it stores high-dimensional vectors (for example, 
 | Durable HNSW index (log-then-apply, startup replay) | done; inserts only | `src/storage/durable_index.cpp` |
 | Snapshots (config + vectors + WAL position, atomic write) | done; graph edges not stored yet | `src/storage/snapshot.cpp` |
 | Checkpoints + log compaction (log stays bounded) | done | `src/storage/wal.cpp`, `src/storage/durable_index.cpp` |
+| Crash points for recovery testing | done (test-only, inert unless armed) | `src/storage/fault_injection.cpp` |
 | Thread pool | done, not wired in yet | `src/concurrency/thread_pool.cpp` |
 | Storage node / coordinator servers | placeholders | `src/node/`, `src/coordinator/` |
 | Network API | defined, not compiled yet | `proto/vecdb.proto` |
@@ -74,8 +75,12 @@ insert(id, v)  [exclusive lock: log order = apply order]
 open log ──► take exclusive lock (flock); a second writer fails here
          ──► read_records() every record
                ├─ clean          → continue
-               ├─ torn tail      → truncate the file to the last whole record, sync
+               ├─ torn tail      → first check it isn't a damaged length field
+               │                   (complete record after it? complete under its real
+               │                   length?) → if so: corrupt, refuse (bug 16)
+               │                   otherwise truncate to the last whole record, sync
                │                   (that record was never acknowledged)
+               ├─ zero-filled end (power loss) → trimmed like a torn tail (bug 15)
                └─ corrupt        → refuse to start (std::runtime_error), file untouched
                ├─ first record = LogStart header → log id + base LSN
                │  (none: legacy log, id 0, base 0); stray "<log>.compact" deleted
@@ -297,6 +302,34 @@ What snapshots cost (this Mac, [wal_benchmark.md](benchmarks/results/wal_benchma
 
 What checkpoints cost ([wal_benchmark.md](benchmarks/results/wal_benchmark.md), 20K inserts): without them the log reached 10.3 MiB; with a 1 MiB threshold it never exceeded 1 MiB (10 checkpoints) and insert throughput was unchanged within run-to-run noise.
 
+### Crash recovery and corruption testing
+
+What the database promises after a failure, and the test that proves it ([test_crash_recovery.cpp](tests/test_crash_recovery.cpp) unless noted):
+
+| Failure | What recovery does | Tested by |
+|---|---|---|
+| Process killed (SIGKILL) at a random moment | every acknowledged insert is back; the in-flight one may or may not be | `*Crash.Killed*` in the WAL, durable, snapshot and checkpoint tests |
+| Crash at each step of an insert (mid-append, before sync, after sync, logged but not applied) | acknowledged inserts back bit for bit; the in-flight one back exactly when its whole record reached the file; graph identical to a fresh build | `InsertCrashTest`, 4 steps × 3 positions |
+| Crash at each step of a checkpoint (8 steps) | old or new snapshot, never a mix; an interrupted compaction is finished | `CheckpointCrashTest` |
+| Crash while recovery itself is checkpointing or compacting | the next start completes it | `CrashDuringRecovery` |
+| 30 crashes in a row at random steps, same directory | acknowledged set only grows, always intact; log stays bounded | `CrashCycles` |
+| Last record cut short at any byte | trimmed; later inserts land exactly where they would have | `IncompleteRecords` |
+| Power loss leaves the log's end zero-filled | trimmed like a torn tail (bug 15) | `IncompleteRecords.PowerLossZeroFilledTailIsTrimmed` |
+| Any single flipped bit in the log (all 2,176 tried) | refuses to start, says "corrupt", file untouched (bug 16) | `ChecksumValidation.EveryFlippedBitInTheLogRefusesToStart` |
+| Flipped bit in the snapshot | refuses to start, file untouched | `ChecksumValidation`, `SnapshotDamage` |
+| Snapshot missing, outdated, or from another log | refuses to start, naming why | `Checkpoint.*RefusesToStart`, `SnapshotRestore` |
+
+| Choice | Over | Why |
+|---|---|---|
+| Named crash points in the real code (`fault::crash_point("snapshot.before_rename")`) | only killing the process at random times | A random SIGKILL reaches a 1 ms window (between a rename and a directory sync) almost never; a named point hits it on every run on every machine. Random kills are still used too, to catch steps nobody thought to name. |
+| Crash = `std::_Exit` in a forked child | throwing an exception; a separate binary | `_Exit` skips destructors and buffered flushes, so the files are left exactly as a crash leaves them. Forking keeps the test in one process and lets the child report each acknowledgment through a pipe. |
+| Crash points compiled into every build, armed only by tests | `#ifdef` test builds | The code tested is the code shipped. Disarmed cost: one relaxed atomic load per step. |
+| Torn-write points that write half the bytes, then crash | only clean stops between calls | A crash in the middle of a write is the case recovery is built for; this produces it on demand. |
+| Power-loss states built directly (truncated files, zero-filled tails) | trying to cut power | A process crash can't lose data the OS already accepted; power loss can. Building those files directly covers it deterministically. |
+| Expected outcome stated per crash point ("in-flight insert survives?", "new snapshot in place?") | only "nothing acknowledged lost" | Exact expectations catch recovery that keeps too much (e.g. a half-written record decoded as valid), not just too little. |
+| Zero-filled tail trimmed only in two exact shapes | trimming any damage at the end (LevelDB/RocksDB style) | Zeros that run to the end of the file and cover the last record's checksum are what a lost append looks like; a flipped bit isn't. Everything else still refuses, so an acknowledged record is never silently dropped. |
+| "Torn tail" double-checked before trimming | trusting the length field | A damaged length field looks exactly like a cut-short record; trimming it deleted the whole log (bug 16). |
+
 ### Concurrency and network (planned parts)
 
 | Choice | Over | Why |
@@ -396,6 +429,18 @@ Each entry: what went wrong, how we found it, the cause, and the fix.
 - **Found by:** checking the benchmark's setup against its output before saving the results.
 - **Fix:** the benchmark now times `write_snapshot` explicitly with `SyncMode::None` and with `SyncMode::Full`, each labeled. (The difference turned out to be small: one `F_FULLFSYNC` per 10 MiB file.)
 
+### 15. A power loss could leave a log that refused to open
+- **Symptom:** a log whose end had turned into zeros was refused as "corrupt (bad magic)", so the database wouldn't start.
+- **Found by:** writing the "incomplete log records" tests for this step, by asking what a power loss (not a process crash) leaves behind. On Linux file systems such as ext4 and XFS, a file can come back with its new size but without the newest data, which reads as zeros.
+- **Cause:** recovery only recognized one shape of incomplete record: a file that ends partway through a record. Zeros where a record should start, or zeros over a record's second half, were treated as corruption.
+- **Fix:** if everything from the first bad byte to the end of the file is zero, or the bad record's header is intact and its checksum and everything after it are zero, the tail is trimmed like any torn tail. Those bytes belong to an append whose sync never finished, so nothing acknowledged is lost. Zeros followed by data are still corruption (tested).
+
+### 16. One flipped bit in a length field erased the whole log
+- **Symptom:** the new every-bit-flip test opened a damaged log successfully, then found the file rewritten: a single flipped bit in the log header's length field made recovery delete every record and start a fresh log.
+- **Found by:** `ChecksumValidation.EveryFlippedBitInTheLogRefusesToStart`, which damages every bit of a small log in turn and requires a refusal each time.
+- **Cause:** a length field made larger points past the end of the file. That is exactly how a record cut short by a crash looks, so recovery trimmed the file at that record, discarding every acknowledged record after it. The checksum couldn't help: it is at the end of the record, which the bad length placed beyond the file.
+- **Fix:** before trimming a "torn tail", recovery now checks two things a crash can't produce: a complete, checksum-valid record somewhere after the "cut short" one, or the "cut short" record checking out when read with the length the file really has. Either means the length field is damaged, and the log refuses to open. All 2,176 single-bit flips of the test log now refuse and leave the file untouched.
+
 ---
 
 ## 5. Known limitations and next steps
@@ -408,6 +453,8 @@ Each entry: what went wrong, how we found it, the cause, and the fix.
 - Each checkpoint rewrites the whole snapshot, so its cost grows with the collection (~60 ms per 20K vectors here); the threshold trades log size against that.
 - With `SyncMode::None` nothing is synced, so a power loss (not a process crash) during a checkpoint can lose data.
 - Without snapshots enabled, the log does not store the index parameters (a wrong dimension is caught, a different M or seed is not). With snapshots, all are checked.
-- A sync failure is handled by design but can't be triggered in tests; write failures, crashes (SIGKILL) and torn tails are tested.
+- A sync failure is handled by design but can't be triggered in tests; write failures, crashes (SIGKILL and named crash points), torn tails, zero-filled tails and every single-bit flip are tested.
+- Record headers have no checksum of their own. The bug 16 checks catch a damaged length field in every tested case, but a header checksum (record format v2) would make that a format guarantee rather than an inference.
+- Corruption always refuses to start; there is no repair tool yet. `WriteAheadLog::read()` and `read_snapshot()` can inspect damaged files.
 - FAISS still builds ~1.5–2× faster and searches somewhat faster at equal recall; it uses hand-tuned SIMD kernels.
 - Next: storing graph edges in snapshots, deletes, group commit, the gRPC servers, sharding.
