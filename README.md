@@ -13,7 +13,7 @@ see [DESIGN_CHOICES.md](DESIGN_CHOICES.md).
 | `include/vecdb/` | Public headers |
 | `src/core/` | Distance metrics, shared types |
 | `src/hnsw/` | HNSW index (currently brute-force placeholder) |
-| `src/storage/` | Vector storage, binary record format, write-ahead log |
+| `src/storage/` | Vector storage, binary record format, write-ahead log, durable index |
 | `src/concurrency/` | Thread pool, locking primitives |
 | `src/node/` | Storage/query node binary |
 | `src/coordinator/` | Coordinator binary (routing, shard map, top-k merge) |
@@ -69,6 +69,16 @@ python3 -m venv .venv && .venv/bin/pip install numpy hnswlib faiss-cpu
 
 Latest run: [hnsw_benchmark.md](benchmarks/results/hnsw_benchmark.md).
 
+Durability cost: WAL appends per sync mode, group commit, durable vs
+in-memory inserts, and restart (replay) time:
+
+```bash
+cmake --build build-release --target bench_wal
+./build-release/bench_wal
+```
+
+Latest run: [wal_benchmark.md](benchmarks/results/wal_benchmark.md).
+
 ## Run a local cluster
 
 ```bash
@@ -89,7 +99,8 @@ pip install -e python
 - [x] HNSW graph (layers, neighbor selection heuristic, tuning parameters)
 - [x] Benchmarks against hnswlib and FAISS
 - [x] Versioned binary record format; write-ahead log on top of it
-- [ ] WAL replay into an index + snapshots
+- [x] Durable write-ahead log (fsync, crash recovery) and durable HNSW inserts with startup replay
+- [ ] Snapshots, log truncation, deletes
 - [ ] gRPC servers for node and coordinator
 - [ ] Sharding, replication, and fan-out search
 - [ ] Prometheus metrics endpoint

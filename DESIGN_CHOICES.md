@@ -17,7 +17,8 @@ A distributed vector database: it stores high-dimensional vectors (for example, 
 | Exact (brute-force) search | done | `src/core/exact_index.cpp` |
 | HNSW approximate search | done | `src/hnsw/hnsw_index.cpp` |
 | Binary record format (serialization) | done | `src/storage/serialization.cpp` |
-| Write-ahead log | appends and reads records; not yet replayed into an index | `src/storage/wal.cpp` |
+| Write-ahead log (fsync, crash recovery, locking) | done | `src/storage/wal.cpp` |
+| Durable HNSW index (log-then-apply, startup replay) | done; inserts only | `src/storage/durable_index.cpp` |
 | Thread pool | done, not wired in yet | `src/concurrency/thread_pool.cpp` |
 | Storage node / coordinator servers | placeholders | `src/node/`, `src/coordinator/` |
 | Network API | defined, not compiled yet | `proto/vecdb.proto` |
@@ -51,19 +52,34 @@ query ──► validate ──► greedy descent: top layer → layer 1 (one be
                    ──► rank by (distance, ID), return the best k
 ```
 
-### Durability (write-ahead log)
+### Durable insert (`DurableHNSWIndex::insert`)
 
 ```
-insert/delete ──► encode_record(): header (magic, version, type, flags, length)
-                                   + payload (little-endian ID, dim, float bits)
-                                   + CRC-32
-              ──► append to the log file (binary mode)
-              ──► (planned) apply to the in-memory index
+insert(id, v)  [exclusive lock: log order = apply order]
+  1. VALIDATE  dimension, finite, not zero under cosine, id not taken
+               └─ bad → std::invalid_argument; nothing logged, nothing changed
+  2. LOG       encode_record() → write() to the log → sync (SyncMode)
+               └─ I/O error → std::runtime_error; NOT acknowledged, index unchanged
+                  (a failed sync also locks the log: reopen to recover)
+  3. APPLY     HNSWIndex::insert() (only out-of-memory can fail now)
+               └─ fails → index marks itself failed; reopen replays the log
+  4. ACK       return = durable on disk AND visible to search
+```
 
-restart ──► read_records(): decode record after record
-                ├─ valid record       → collect it (to be replayed into the index)
-                ├─ record cut short   → "torn tail": stop, keep everything before it
-                └─ anything else bad  → "corrupt": stop, report where and why
+### Startup recovery (`DurableHNSWIndex` constructor)
+
+```
+open log ──► take exclusive lock (flock); a second writer fails here
+         ──► read_records() every record
+               ├─ clean          → continue
+               ├─ torn tail      → truncate the file to the last whole record, sync
+               │                   (that record was never acknowledged)
+               └─ corrupt        → refuse to start (std::runtime_error), file untouched
+         ──► replay in log order into a fresh HNSWIndex
+               ├─ insert, new id          → HNSWIndex::insert()
+               ├─ insert, id seen before  → skip; first wins (identical / conflicting counted)
+               ├─ invalid vector / wrong dimension / delete record → refuse to start
+               └─ same seed + same order  → the identical graph as before the restart
 ```
 
 ### Planned distributed flow
@@ -174,11 +190,34 @@ Writes go to the node that owns the vector's shard, which appends to its write-a
 | Validate the whole batch before opening the file | writing record by record | One bad record in a batch writes nothing, instead of leaving half a batch on disk. |
 | Serialization stores bits; it does not check that values are finite | validating in the format layer | Validation is the index's job (VectorStore), applied when records are replayed; the format layer must reproduce exactly what it was given. |
 
-### Durability, concurrency, network (planned parts)
+### Write-ahead log and durable inserts
 
 | Choice | Over | Why |
 |---|---|---|
-| Append-only write-ahead log of serialized records | writing the whole index to disk on every change | Appending is fast; replaying the log rebuilds the index after a crash. |
+| Append-only log of records, replayed on startup | writing the whole index to disk on every change | Appending one record is cheap and sequential; replay rebuilds the index after a crash. |
+| Log first, then modify the graph | modifying first, or both "at once" | If the process dies between the two, replay re-applies the logged insert. The other order could acknowledge an insert that a crash then loses. |
+| Validate before logging | log everything, filter at replay | The log then only holds inserts that will succeed, so replay is a straight re-application and a log entry means "this was acknowledged". |
+| Raw POSIX file descriptor (`open`/`write`/`fsync`) | `std::ofstream` (the first version) | A stream gives no way to force data to disk, and hides short writes. |
+| `SyncMode::Full` default: `F_FULLFSYNC` on macOS, `fdatasync` on Linux | plain `fsync` everywhere; no sync | On macOS `fsync` only hands data to the drive, whose cache can lose it on power loss; `F_FULLFSYNC` is the only real guarantee. Correctness is the default; `Fsync` and `None` are opt-in for speed (see the cost table below). |
+| Sync the directory after creating the log | only syncing the file | A new file's directory entry is separate metadata; without it the whole file can disappear after a power loss. |
+| One sync per call; `append_batch` for group commit | always batching | One record per sync is simplest to reason about. `append_batch` shares one sync across many records (80× more records/s); automatic batching of concurrent inserts is future work. |
+| On open: trim a torn last record | refuse to open; or keep the bytes | A crash mid-append always leaves one; it was never acknowledged, so dropping it loses nothing, and appending after it would bury later records. |
+| On open: refuse a corrupt log, leave it untouched | skip the bad record; truncate at it | Both alternatives silently drop acknowledged writes. A person must decide; `WriteAheadLog::read()` still allows inspection. |
+| Roll back a failed write (truncate + reset position) | leave the partial bytes | Keeps the file ending on a record boundary, so the log stays usable after e.g. a full disk. |
+| After a failed sync, refuse every later write | retry the sync | After an fsync error Linux may already have dropped the dirty pages, so a retry can "succeed" with the data lost (PostgreSQL's 2018 "fsyncgate"). Reopening re-reads what is really on disk. |
+| A failed insert is "not acknowledged, outcome unknown" | promising it is absent | A sync can fail after the bytes reached the disk. Every database has this case; a retry of an insert that did land is rejected as a duplicate, so retrying is safe. |
+| `flock` exclusive lock on the log file | trusting callers | Two writers appending to one log would interleave records. The OS releases the lock if the process dies. |
+| Replay duplicates: first insert of an id wins | last wins; refuse to start | Matches what the live index did (a second insert of an id was rejected), and skipping before inserting keeps the random levels in step, so the rebuilt graph is identical. |
+| Refuse to start on a record that can't be applied | skip it | Skipping would drop an acknowledged insert. A wrong dimension usually means the wrong parameters were passed. |
+| Exclusive lock for inserts, shared lock for searches (`std::shared_mutex`) | one mutex for everything; lock-free | Inserts must reach the log in the order they are applied (replay depends on it); searches can run in parallel with each other. |
+| Rebuild the graph on replay | storing the graph in the log | Keeps the log small and simple. The cost is restart time (as long as the original build); snapshots will fix that. |
+
+What syncing costs (this Mac, [wal_benchmark.md](benchmarks/results/wal_benchmark.md)): a write into the OS cache is about 10 µs, `fsync` about 55 µs, `F_FULLFSYNC` about 2.7 ms. An HNSW insert is about 0.3 ms, so `Full` makes durable inserts about 9× slower (333/s), while `None`/`Fsync` add 10–20%. Batching 100 records per sync gives about 30,000 durable records/s.
+
+### Concurrency and network (planned parts)
+
+| Choice | Over | Why |
+|---|---|---|
 | Fixed thread pool | a thread per request | Creating threads is slow and oversubscribes the CPU. |
 | gRPC + protobuf | REST/JSON | Binary, typed, generated clients for C++ and Python from one file. |
 | Coordinator fans out searches and merges per-shard top-k | routing a query to one node | Each shard only knows its own vectors; the global top-k is the best of the local top-ks. |
@@ -251,12 +290,27 @@ Each entry: what went wrong, how we found it, the cause, and the fix.
 - **Cause:** the log wrote each number's raw in-memory bytes (host byte order), with no magic number, version, length check or checksum. A log written on a big-endian machine would be misread elsewhere, a record cut short by a crash looked like the start of another one, and flipped bits went unnoticed.
 - **Fix:** the log now writes versioned, checksummed, little-endian records (`serialization.h`). Tests check that every possible truncation point is reported as a torn tail with all earlier records intact, and that every single-bit flip is detected.
 
+### 11. A failed write left the log unable to append even small records (macOS)
+- **Symptom:** after an append failed because the file hit its size limit, the log correctly cut off the partial record, but the next append, which would have fit, also failed with "File too large".
+- **Found by:** the new test `WalCrash.FailedWriteIsRolledBackAndTheLogStaysUsable`, which caps the file size (`RLIMIT_FSIZE`) in a child process. I reproduced it outside the test to see the error.
+- **Cause:** truncating the file doesn't move the descriptor's file position. It still pointed past the cut, and macOS checks the size limit against that position before applying `O_APPEND`, so every later write looked too large.
+- **Fix:** after truncating, also reset the position with `lseek` to the new end. If either step fails, the log marks itself failed instead of risking a torn record mid-file.
+
+### 12. The Linux sanitizer run hung for a day (tooling)
+- **Symptom:** a background Docker run of the whole suite under GCC's AddressSanitizer printed nothing for 23 hours.
+- **Cause:** not determined; GCC sanitizer Debug builds are many times slower, and the run had no per-test time limit, so one slow or stuck test could block it forever.
+- **Fix:** killed it and reran with `ctest --timeout`, so a hang now fails with the test's name instead of stalling.
+
 ---
 
 ## 5. Known limitations and next steps
 
 - Inner product: reachability not guaranteed (bug 5).
 - Small M (≤ 8) in high dimensions: rare unreachable nodes (bug 9 side finding). Use M ≥ 12.
-- No deletes in HNSW yet. The write-ahead log can be read back but is not yet replayed into an index, and it is not fsync'ed (a power failure can lose the last records).
+- No deletes in HNSW yet, so the durable index logs inserts only (a delete record in the log refuses to start).
+- Durable inserts sync one at a time: with `SyncMode::Full` about 333/s on this Mac. Automatic group commit across concurrent inserts is the next optimization.
+- Restart rebuilds the graph from the log (~9 s for 20K vectors, minutes for millions); snapshots will bound this. The log does not store the index parameters: reopen with the same `HNSWParams` (a wrong dimension is caught, a different M or seed is not).
+- The log grows forever: no checkpointing or truncation yet.
+- A sync failure is handled by design but can't be triggered in tests; write failures, crashes (SIGKILL) and torn tails are tested.
 - FAISS still builds ~1.5–2× faster and searches somewhat faster at equal recall; it uses hand-tuned SIMD kernels.
-- Next: concurrency (thread-safe inserts and searches), persistence (WAL replay, snapshots), the gRPC servers, sharding.
+- Next: snapshots and log truncation, deletes, group commit, the gRPC servers, sharding.

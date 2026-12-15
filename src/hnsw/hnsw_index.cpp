@@ -693,14 +693,21 @@ Candidate HNSWIndex::descend(VectorView query, Candidate start, int from_layer, 
     return current;
 }
 
-NodeId HNSWIndex::insert(VectorId id, const Vector& v) {
-    // ---- 0. Validate, before anything else ------------------------------------
-    // In particular before drawing the level: a rejected insert must not
-    // advance the random generator.
+void HNSWIndex::validate_insert(VectorId id, const Vector& v) const {
     store_.validate(v, "HNSWIndex::insert");
     if (store_.contains(id)) {
         throw std::invalid_argument("HNSWIndex::insert: duplicate id " + std::to_string(id));
     }
+    if (nodes_.size() >= std::numeric_limits<NodeId>::max()) {
+        throw std::length_error("HNSWIndex::insert: NodeId space exhausted");
+    }
+}
+
+NodeId HNSWIndex::insert(VectorId id, const Vector& v) {
+    // ---- 0. Validate, before anything else ------------------------------------
+    // In particular before drawing the level: a rejected insert must not
+    // advance the random generator.
+    validate_insert(id, v);
 
     // ---- 1. Randomized level assignment ---------------------------------------
     const int level = random_level();

@@ -9,6 +9,7 @@
 #     vecdb-coordinator   coordinator server    (links vecdb_core)
 #     vecdb_tests         GoogleTest suite      (links vecdb_core)
 #     bench_exact         exact-search benchmark
+#     bench_wal           write-ahead log / durability cost benchmark
 #     inspect_hnsw_graph  demo that builds and prints HNSW graphs
 #   Compiling the engine once into a library, then linking it into each
 #   program, means each source file is compiled only once.
@@ -70,6 +71,7 @@ add_library(vecdb_core
   src/core/exact_index.cpp
   src/hnsw/hnsw_index.cpp
   src/storage/vector_store.cpp
+  src/storage/durable_index.cpp
   src/storage/serialization.cpp
   src/storage/wal.cpp
   src/concurrency/thread_pool.cpp
@@ -111,6 +113,8 @@ if(VECDB_BUILD_TESTS)
     tests/test_hnsw_correctness.cpp
     tests/test_hnsw_params.cpp
     tests/test_serialization.cpp
+    tests/test_wal.cpp
+    tests/test_durable_index.cpp
     tests/test_vector_store.cpp
   )
   target_link_libraries(vecdb_tests PRIVATE vecdb_core GTest::gtest_main)
@@ -133,6 +137,11 @@ if(VECDB_BUILD_BENCHMARKS)
   # Prints Markdown; benchmarks/results/hnsw_params.md is a saved run.
   add_executable(bench_hnsw_params benchmarks/bench_hnsw_params.cpp)
   target_link_libraries(bench_hnsw_params PRIVATE vecdb_core)
+
+  # Durability cost: WAL appends per SyncMode, group commit, durable vs plain
+  # inserts, startup replay time. benchmarks/results/wal_benchmark.md is a saved run.
+  add_executable(bench_wal benchmarks/bench_wal.cpp)
+  target_link_libraries(bench_wal PRIVATE vecdb_core)
 endif()
 
 # Builds a small HNSW graph by hand and prints its structure.

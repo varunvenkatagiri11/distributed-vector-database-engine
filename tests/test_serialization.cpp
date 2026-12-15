@@ -1,5 +1,5 @@
 // =============================================================================
-// test_serialization.cpp: tests for the binary record format and the WAL
+// test_serialization.cpp: tests for the binary record format
 // =============================================================================
 //
 // PURPOSE
@@ -15,7 +15,7 @@
 //                     all earlier records intact; every single flipped bit is
 //                     caught; bad magic, versions, types, flags and lengths
 //                     are rejected with a clear reason.
-//     4. WAL          the write-ahead log appends and reads the same records.
+//   The write-ahead log built on this format is tested in test_wal.cpp.
 //
 // Runs under AddressSanitizer in CI, which also proves the decoder never
 // reads outside the buffer it is given, whatever the input.
@@ -35,7 +35,6 @@
 
 #include "vecdb/portable_random.h"
 #include "vecdb/serialization.h"
-#include "vecdb/storage.h"
 
 using namespace vecdb;
 using Bytes = std::vector<std::uint8_t>;
@@ -358,44 +357,4 @@ TEST(SerializationEncode, UnrepresentableRecordsAreRejected) {
     EXPECT_THROW(encode_record(Record{RecordType::Delete, 1, {1.f}}, out), std::invalid_argument);
     EXPECT_THROW(encode_record(Record{static_cast<RecordType>(7), 1, {}}, out), std::invalid_argument);
     EXPECT_EQ(out, (std::vector<std::uint8_t>{0xAA}));  // caller's buffer untouched
-}
-
-// =============================================================================
-// 4. Write-ahead log
-// =============================================================================
-
-TEST(WriteAheadLog, AppendsAndReadsBackInOrder) {
-    TempFile file("wal");
-    WriteAheadLog wal(file.str());
-    EXPECT_TRUE(wal.read_all().records.empty());  // no file yet: empty log
-
-    wal.append_insert(10, {1.f, 2.f});
-    wal.append_delete(10);
-    wal.append_insert(11, tricky_floats());
-
-    const ReadResult r = wal.read_all();
-    EXPECT_TRUE(r.clean()) << r.error;
-    EXPECT_EQ(r.records, (std::vector<Record>{insert_record(10, {1.f, 2.f}), delete_record(10),
-                                              insert_record(11, tricky_floats())}));
-}
-
-TEST(WriteAheadLog, SurvivesATornLastRecord) {
-    // Simulate a crash mid-append by chopping bytes off the file's end: the
-    // complete records are still readable and the tear is reported.
-    TempFile file("wal_torn");
-    WriteAheadLog wal(file.str());
-    wal.append_insert(1, {1.f});
-    wal.append_insert(2, {2.f, 2.f});
-    std::filesystem::resize_file(file.path, std::filesystem::file_size(file.path) - 5);
-
-    const ReadResult r = wal.read_all();
-    EXPECT_TRUE(r.truncated_tail);
-    EXPECT_EQ(r.records, std::vector<Record>{insert_record(1, {1.f})});
-}
-
-TEST(WriteAheadLog, RejectsAnEmptyVector) {
-    TempFile file("wal_empty");
-    WriteAheadLog wal(file.str());
-    EXPECT_THROW(wal.append_insert(1, {}), std::invalid_argument);
-    EXPECT_FALSE(std::filesystem::exists(file.path));  // nothing written
 }

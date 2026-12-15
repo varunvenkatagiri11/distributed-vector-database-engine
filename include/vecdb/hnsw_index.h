@@ -392,6 +392,14 @@ public:
     // not consume a random level.
     NodeId insert(VectorId id, const Vector& v);
 
+    // Runs every check insert() would make, without changing anything:
+    // throws std::invalid_argument for a wrong dimension, a non-finite value,
+    // a zero vector under Cosine, or an `id` already in the index, and
+    // std::length_error if the index is full. Used by DurableHNSWIndex to
+    // reject a bad insert BEFORE logging it, so the write-ahead log only ever
+    // holds inserts that will succeed.
+    void validate_insert(VectorId id, const Vector& v) const;
+
     // HNSW k-NN SEARCH (Algorithm 5 of the HNSW paper). Two phases:
     //
     //   1. GREEDY DESCENT through the upper layers: start at the entry point
@@ -426,6 +434,8 @@ public:
     std::size_t dim() const noexcept { return store_.dim(); }
     Metric metric() const noexcept { return store_.metric(); }
     const HNSWParams& params() const noexcept { return params_; }
+    // The stored vectors (read-only), e.g. to read back a vector by id.
+    const VectorStore& store() const noexcept { return store_; }
 
     // Pre-allocates room for `n` nodes (vectors, IDs and node records) when
     // the final size is known, like hnswlib's max_elements. Avoids repeated
