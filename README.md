@@ -137,13 +137,25 @@ python3 -m venv .venv && .venv/bin/pip install numpy hnswlib faiss-cpu
 
 Latest run: [hnsw_benchmark.md](benchmarks/results/hnsw_benchmark.md).
 
-Durability cost: WAL appends per sync mode, group commit, durable vs
-in-memory inserts, restart (replay) time, snapshot save/restore, and log
-size with automatic checkpoints:
+Persistent storage and recovery: durable insert latency (p50/p95/p99) and
+throughput against in-memory inserts, write-ahead log and snapshot file sizes,
+snapshot creation time, restart time from the log, a snapshot, or both (split
+into reading the files and rebuilding the graph), and log size with automatic
+checkpoints. The runner builds the benchmark, records the machine, OS,
+compiler, file system and git commit, repeats each timing 3 times, and writes
+the report:
 
 ```bash
-cmake --build build-release --target bench_wal
-./build-release/bench_wal
+cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release
+python3 benchmarks/run_storage_benchmark.py        # ~15 min; --sizes 10000 --reps 1 for a quick check
+```
+
+Latest run: [storage_benchmark.md](benchmarks/results/storage_benchmark.md).
+
+The write-ahead log on its own (appends per sync mode, group commit):
+
+```bash
+cmake --build build-release --target bench_wal && ./build-release/bench_wal
 ```
 
 Latest run: [wal_benchmark.md](benchmarks/results/wal_benchmark.md).

@@ -225,6 +225,12 @@ Writes go to the node that owns the vector's shard, which appends to its write-a
 | Memory measured by replacing `operator new`/`delete` | estimating from sizes | Real numbers, including allocator overhead. |
 | Single thread, same parameters for hnswlib and FAISS | each library's defaults | A like-for-like comparison. |
 | Two datasets: "embedding-like" (low intrinsic dimension) and pure Gaussian | one dataset | Real embeddings are structured; Gaussian data is the worst case. Both are reported. |
+| Storage benchmark writes JSON; a runner script records the machine and renders the report | printing tables from C++ | The numbers are only meaningful next to the CPU, OS, compiler, file system and commit they came from, so the runner records those automatically, and the JSON can be compared across runs and machines. |
+| Every timed storage measurement repeated (3× by default), median reported with the range | one run | Disk syncs and graph builds vary by tens of percent between runs on a laptop; the range shows how much to trust a number. |
+| Per-insert latency percentiles (p50/p95/p99/max), not only the average | throughput alone | A durable insert's cost is dominated by the sync; its tail (p99, max) is what a client waits for in the worst case. |
+| Recovery split into "read + verify files" and "rebuild the graph", next to an in-memory build | one restart time | Shows where restart time goes, and so what would make it faster (storing graph edges vs faster I/O). |
+| Log append measured alone, next to the durable insert | inferring it | Shows directly how much of a durable insert is the log and how much is the HNSW insert. |
+| Hand-written analysis in `storage_notes.md`, appended by the runner | writing it into the generated report | Rerunning the benchmark regenerates the tables without losing the explanation. |
 
 ### Binary serialization
 
@@ -263,7 +269,7 @@ Writes go to the node that owns the vector's shard, which appends to its write-a
 | Our own writer-preferring reader/writer lock (`WriterPreferringSharedMutex`, Hinnant's two-gate design) | `std::shared_mutex` | The standard leaves the policy to the platform: on Linux (glibc) new readers get in while a writer waits, so overlapping searches can block inserts forever (bug 17). Our lock behaves the same everywhere: once a writer waits, new readers queue behind it. The cost is that a steady stream of inserts can delay searches, the better side to favor here. |
 | Rebuild the graph on replay | storing the graph in the log | Keeps the log small and simple. The cost is restart time (as long as the original build). |
 
-What syncing costs (this Mac, [wal_benchmark.md](benchmarks/results/wal_benchmark.md)): a write into the OS cache is under 10 µs, `fsync` about 35–55 µs, `F_FULLFSYNC` about 3 ms. An HNSW insert is about 0.25–0.3 ms, so `Full` makes durable inserts about 10× slower (~300–330/s), while `None`/`Fsync` add 3–20%. Batching 100 records per sync gives roughly 24,000–30,000 durable records/s. (Two runs; the laptop varies by about ±30%.)
+What syncing costs (this Mac, [storage_benchmark.md](benchmarks/results/storage_benchmark.md) and [wal_benchmark.md](benchmarks/results/wal_benchmark.md)): a log append is ~3 µs without syncing, ~20 µs with `fsync`, ~2–3 ms with `F_FULLFSYNC`. Against a ~125 µs HNSW insert (3,000-vector index), durable inserts keep 95% of in-memory throughput with `None`, 82% with `Fsync`, and 4% with `Full` (~310/s, p99 4.8 ms). Batching 100 records per sync gives ~24,000 durable records/s.
 
 ### Snapshots
 
@@ -278,11 +284,11 @@ What syncing costs (this Mac, [wal_benchmark.md](benchmarks/results/wal_benchmar
 | Vectors in insertion order, no graph edges | storing the whole graph | Insertion order + the seed rebuild the identical graph, and the file stays ~1.5× smaller. The cost is restart time (the graph rebuild dominates: see below); storing edges is the next step. |
 | Whole-file size fully determined by the header, checked before allocating | trusting the vector count | A damaged count can't trigger a huge allocation, and truncated or extended files are caught before reading the body. |
 | One CRC-32 over the file, computed while streaming (incremental CRC) | per-row checksums; reading the file twice | Detects any damage with 4 bytes, without holding the file twice in memory. |
-| Snapshot holds the shared lock (inserts wait, searches don't) | stopping everything; copying the data first | Vectors and log position must describe the same moment; inserts are the only thing that changes them. Copying first would double memory. A save of 20K vectors takes ~50 ms. |
+| Snapshot holds the shared lock (inserts wait, searches don't) | stopping everything; copying the data first | Vectors and log position must describe the same moment; inserts are the only thing that changes them. Copying first would double memory. A save of 90K vectors takes ~130 ms. |
 | Write a snapshot at first startup | only when asked | Puts the configuration on disk from the beginning. |
 | Refuse to start on any snapshot problem | falling back to replaying the whole log | After compaction the log alone no longer holds everything, so a fallback would silently lose the retired records. |
 
-What snapshots cost (this Mac, [wal_benchmark.md](benchmarks/results/wal_benchmark.md)): saving 20K 128-dimension vectors takes ~50 ms (~190 MiB/s, 9.9 MiB), loading and verifying ~45 ms. Restoring 20K from a snapshot plus 2K from the log took 7.6 s, about the same as replaying a 20K-record log, because both rebuild the graph.
+What snapshots cost (this Mac, [storage_benchmark.md](benchmarks/results/storage_benchmark.md)): saving 90K 128-dimension vectors (44.6 MiB) takes ~130 ms, and syncing it adds under 10 ms; reading and verifying 100K takes ~130 ms. Restoring 100K vectors takes ~28 s from a snapshot, a snapshot plus log tail, or the log alone, the same as building the graph in memory: the rebuild is over 99% of it.
 
 ### Checkpoints and log compaction
 
@@ -301,7 +307,7 @@ What snapshots cost (this Mac, [wal_benchmark.md](benchmarks/results/wal_benchma
 | `try_lock` for the automatic checkpoint | blocking | An explicit checkpoint holds the snapshot mutex and waits for the index lock the insert holds; blocking would deadlock. That checkpoint compacts the log anyway. |
 | Whole-snapshot rewrite per checkpoint | incremental snapshots | Simple and correct; 20K vectors take ~60 ms. For very large collections this becomes the cost to cut, by storing graph edges and writing incremental deltas. |
 
-What checkpoints cost ([wal_benchmark.md](benchmarks/results/wal_benchmark.md), 20K inserts): without them the log reached 10.3 MiB; with a 1 MiB threshold it never exceeded 1 MiB (10 checkpoints) and insert throughput was unchanged within run-to-run noise.
+What checkpoints cost ([storage_benchmark.md](benchmarks/results/storage_benchmark.md), 20K inserts): without them the log reached 10.3 MiB; with a 1 MiB threshold it never exceeded 1 MiB (10 checkpoints), for about 4% of insert throughput.
 
 ### Crash recovery and corruption testing
 
@@ -456,8 +462,8 @@ Each entry: what went wrong, how we found it, the cause, and the fix.
 - Inner product: reachability not guaranteed (bug 5).
 - Small M (≤ 8) in high dimensions: rare unreachable nodes (bug 9 side finding). Use M ≥ 12.
 - No deletes in HNSW yet, so the durable index logs inserts only (a delete record in the log refuses to start).
-- Durable inserts sync one at a time: with `SyncMode::Full` about 333/s on this Mac. Automatic group commit across concurrent inserts is the next optimization.
-- Restart rebuilds the graph (~7 s for 20K vectors, minutes for millions), with or without a snapshot. Storing the graph's edges in the snapshot will fix this.
+- Durable inserts sync one at a time: with `SyncMode::Full` about 310/s on this Mac ([storage_benchmark.md](benchmarks/results/storage_benchmark.md)), against ~8,300/s in memory. Group commit across concurrent inserts is the next optimization (batches of 100 reach ~70× the records/s).
+- Restart rebuilds the graph: 1.7 s for 10K vectors, 11.9 s for 50K, 28.4 s for 100K, with or without a snapshot. Reading and verifying the files is under 1% of that ([storage_benchmark.md](benchmarks/results/storage_benchmark.md)), so storing the graph's edges in the snapshot is what will fix it.
 - Each checkpoint rewrites the whole snapshot, so its cost grows with the collection (~60 ms per 20K vectors here); the threshold trades log size against that.
 - With `SyncMode::None` nothing is synced, so a power loss (not a process crash) during a checkpoint can lose data.
 - Without snapshots enabled, the log does not store the index parameters (a wrong dimension is caught, a different M or seed is not). With snapshots, all are checked.

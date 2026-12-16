@@ -1,0 +1,324 @@
+{
+  "environment": {
+    "date": "2026-12-16",
+    "cpu": "Apple M3",
+    "cores": 8,
+    "memory_gib": 16.0,
+    "os": "macOS-15.6.1-arm64-arm-64bit",
+    "compiler": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+    "build_type": "Release",
+    "file_system": "apfs",
+    "git_commit": "b2d8591 (dirty)"
+  },
+  "config": {
+    "dim": 128,
+    "M": 16,
+    "ef_construction": 200,
+    "latency_n": 3000,
+    "reps": 3,
+    "record_bytes": 540,
+    "raw_bytes_per_vector": 520,
+    "dir": "benchmarks/data/storage"
+  },
+  "insert_latency": [
+    {
+      "path": "in-memory",
+      "inserts_per_s": {
+        "median": 8257.3,
+        "min": 8132.65,
+        "max": 8357.9
+      },
+      "latency_us": {
+        "mean": 121.217,
+        "p50": 125.416,
+        "p95": 171.958,
+        "p99": 201.583,
+        "max": 242.708,
+        "samples": 9000
+      }
+    },
+    {
+      "path": "durable, sync None",
+      "inserts_per_s": {
+        "median": 7874.67,
+        "min": 7859.47,
+        "max": 7884.61
+      },
+      "latency_us": {
+        "mean": 126.993,
+        "p50": 131.458,
+        "p95": 177.584,
+        "p99": 212,
+        "max": 318.959,
+        "samples": 9000
+      },
+      "log_append_us": {
+        "mean": 3.53989,
+        "p50": 3.166,
+        "p95": 5.584,
+        "p99": 6.292,
+        "max": 57.125,
+        "samples": 9000
+      }
+    },
+    {
+      "path": "durable, sync Fsync",
+      "inserts_per_s": {
+        "median": 6801.33,
+        "min": 6732.54,
+        "max": 6846.49
+      },
+      "latency_us": {
+        "mean": 147.187,
+        "p50": 152,
+        "p95": 199.291,
+        "p99": 230.625,
+        "max": 273.75,
+        "samples": 9000
+      },
+      "log_append_us": {
+        "mean": 20.3222,
+        "p50": 18.334,
+        "p95": 33.167,
+        "p99": 37.625,
+        "max": 195.417,
+        "samples": 9000
+      }
+    },
+    {
+      "path": "durable, sync Full",
+      "inserts_per_s": {
+        "median": 308.958,
+        "min": 307.492,
+        "max": 346.138
+      },
+      "latency_us": {
+        "mean": 3125.85,
+        "p50": 3017.21,
+        "p95": 4358.58,
+        "p99": 4842.58,
+        "max": 20207.3,
+        "samples": 9000
+      },
+      "log_append_us": {
+        "mean": 2330.09,
+        "p50": 2251.04,
+        "p95": 3457.88,
+        "p99": 3949.54,
+        "max": 10601.2,
+        "samples": 9000
+      }
+    }
+  ],
+  "sizes": [
+    {
+      "n": 10000,
+      "raw_bytes": 5200000.0,
+      "wal_bytes": 5400030.0,
+      "snapshot_bytes": 5200090.0,
+      "snapshot_90_bytes": 4680090.0,
+      "wal_after_checkpoint_bytes": 32,
+      "wal_tail_bytes": 540032,
+      "tail_records": 1000,
+      "in_memory_build_s": 1.69046,
+      "durable_build_90_s": 1.51888,
+      "snapshot_vectors_timed": 9000,
+      "snapshot_write_nosync_s": {
+        "median": 0.0126238,
+        "min": 0.012365,
+        "max": 0.0127291
+      },
+      "snapshot_write_fullsync_s": {
+        "median": 0.0209738,
+        "min": 0.0206871,
+        "max": 0.0213342
+      },
+      "recovery": {
+        "log_only": {
+          "read_verify_s": {
+            "median": 0.0239619,
+            "min": 0.0234652,
+            "max": 0.0243046
+          },
+          "total_s": {
+            "median": 1.71059,
+            "min": 1.70937,
+            "max": 1.71664
+          }
+        },
+        "snapshot_only": {
+          "read_verify_s": {
+            "median": 0.0124962,
+            "min": 0.0124627,
+            "max": 0.0126964
+          },
+          "total_s": {
+            "median": 1.71667,
+            "min": 1.71472,
+            "max": 1.72356
+          }
+        },
+        "snapshot_plus_tail": {
+          "read_verify_s": {
+            "median": 0.0136549,
+            "min": 0.0135559,
+            "max": 0.0139127
+          },
+          "total_s": {
+            "median": 1.7111,
+            "min": 1.70616,
+            "max": 1.71613
+          }
+        }
+      }
+    },
+    {
+      "n": 50000,
+      "raw_bytes": 26000000.0,
+      "wal_bytes": 27000000.0,
+      "snapshot_bytes": 26000100.0,
+      "snapshot_90_bytes": 23400100.0,
+      "wal_after_checkpoint_bytes": 32,
+      "wal_tail_bytes": 2700030.0,
+      "tail_records": 5000,
+      "in_memory_build_s": 12.3611,
+      "durable_build_90_s": 10.5554,
+      "snapshot_vectors_timed": 45000,
+      "snapshot_write_nosync_s": {
+        "median": 0.0619115,
+        "min": 0.0617347,
+        "max": 0.0625018
+      },
+      "snapshot_write_fullsync_s": {
+        "median": 0.0731465,
+        "min": 0.0730529,
+        "max": 0.0752676
+      },
+      "recovery": {
+        "log_only": {
+          "read_verify_s": {
+            "median": 0.121071,
+            "min": 0.121053,
+            "max": 0.12156
+          },
+          "total_s": {
+            "median": 11.8825,
+            "min": 11.8278,
+            "max": 11.9297
+          }
+        },
+        "snapshot_only": {
+          "read_verify_s": {
+            "median": 0.0620061,
+            "min": 0.0611288,
+            "max": 0.0629117
+          },
+          "total_s": {
+            "median": 11.7865,
+            "min": 11.7849,
+            "max": 11.8015
+          }
+        },
+        "snapshot_plus_tail": {
+          "read_verify_s": {
+            "median": 0.0683918,
+            "min": 0.0674225,
+            "max": 0.0696361
+          },
+          "total_s": {
+            "median": 11.8145,
+            "min": 11.7968,
+            "max": 12.0551
+          }
+        }
+      }
+    },
+    {
+      "n": 100000,
+      "raw_bytes": 52000000.0,
+      "wal_bytes": 54000000.0,
+      "snapshot_bytes": 52000100.0,
+      "snapshot_90_bytes": 46800100.0,
+      "wal_after_checkpoint_bytes": 32,
+      "wal_tail_bytes": 5400030.0,
+      "tail_records": 10000,
+      "in_memory_build_s": 28.4728,
+      "durable_build_90_s": 25.5287,
+      "snapshot_vectors_timed": 90000,
+      "snapshot_write_nosync_s": {
+        "median": 0.125556,
+        "min": 0.124157,
+        "max": 0.128054
+      },
+      "snapshot_write_fullsync_s": {
+        "median": 0.134483,
+        "min": 0.133968,
+        "max": 0.137014
+      },
+      "recovery": {
+        "log_only": {
+          "read_verify_s": {
+            "median": 0.245659,
+            "min": 0.245496,
+            "max": 0.249886
+          },
+          "total_s": {
+            "median": 28.4047,
+            "min": 28.1727,
+            "max": 28.4468
+          }
+        },
+        "snapshot_only": {
+          "read_verify_s": {
+            "median": 0.127436,
+            "min": 0.126303,
+            "max": 0.130816
+          },
+          "total_s": {
+            "median": 28.07,
+            "min": 28.0451,
+            "max": 28.0881
+          }
+        },
+        "snapshot_plus_tail": {
+          "read_verify_s": {
+            "median": 0.146424,
+            "min": 0.142318,
+            "max": 0.167502
+          },
+          "total_s": {
+            "median": 28.1668,
+            "min": 28.1067,
+            "max": 28.2194
+          }
+        }
+      }
+    }
+  ],
+  "checkpoints": [
+    {
+      "threshold_bytes": 0,
+      "inserts": 20000,
+      "inserts_per_s": 5026.9,
+      "final_log_bytes": 10800000.0,
+      "largest_log_bytes": 10800000.0,
+      "checkpoints": 0
+    },
+    {
+      "threshold_bytes": 4194300.0,
+      "inserts": 20000,
+      "inserts_per_s": 4996.45,
+      "final_log_bytes": 2410590.0,
+      "largest_log_bytes": 4194210.0,
+      "checkpoints": 2
+    },
+    {
+      "threshold_bytes": 1048580.0,
+      "inserts": 20000,
+      "inserts_per_s": 4817.84,
+      "final_log_bytes": 313232,
+      "largest_log_bytes": 1048170.0,
+      "checkpoints": 10
+    }
+  ]
+}

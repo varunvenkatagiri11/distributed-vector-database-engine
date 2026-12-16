@@ -9,7 +9,9 @@
 #     vecdb-coordinator   coordinator server    (links vecdb_core)
 #     vecdb_tests         GoogleTest suite      (links vecdb_core)
 #     bench_exact         exact-search benchmark
-#     bench_wal           write-ahead log / durability cost benchmark
+#     bench_wal           write-ahead log append benchmark (sync modes, group commit)
+#     bench_storage       persistent storage + recovery benchmark (run via
+#                         benchmarks/run_storage_benchmark.py)
 #     inspect_hnsw_graph  demo that builds and prints HNSW graphs
 #   Compiling the engine once into a library, then linking it into each
 #   program, means each source file is compiled only once.
@@ -165,6 +167,8 @@ if(VECDB_BUILD_BENCHMARKS)
   # inserts, startup replay time. benchmarks/results/wal_benchmark.md is a saved run.
   add_executable(bench_wal benchmarks/bench_wal.cpp)
   target_link_libraries(bench_wal PRIVATE vecdb_core)
+  add_executable(bench_storage benchmarks/bench_storage.cpp)
+  target_link_libraries(bench_storage PRIVATE vecdb_core)
 endif()
 
 # Builds a small HNSW graph by hand and prints its structure.
